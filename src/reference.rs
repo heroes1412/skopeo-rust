@@ -231,7 +231,7 @@ impl ImageReference {
         let input = input.trim();
         let (transport, rest) = input
             .split_once(':')
-            .with_context(|| format!("invalid image name {input:?}: does not specify a transport"))?;
+            .with_context(|| format!("Invalid image name {input:?}, expected colon-separated transport:reference"))?;
         match transport {
             "docker" => {
                 let rest = rest

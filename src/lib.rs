@@ -13,6 +13,8 @@
 pub mod archive;
 pub mod auth;
 pub mod cli;
+pub mod cobra;
+pub mod pflag;
 pub mod commands;
 pub mod copy;
 pub mod digest;
@@ -36,7 +38,7 @@ pub mod _test_support {
 }
 
 /// The upstream skopeo release this Rust port forked from.
-pub const UPSTREAM_VERSION: &str = "v1.24.1";
+pub const UPSTREAM_VERSION: &str = "v1.25.2";
 
 /// User agent sent to registries, mirroring `skopeo/<version>`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

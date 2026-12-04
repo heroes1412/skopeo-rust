@@ -3,7 +3,7 @@
 use std::io::{BufRead, Read, Write};
 
 use anyhow::{bail, Context, Result};
-use clap::ArgMatches;
+use crate::pflag::FlagSet;
 
 use crate::auth::{self, AuthFile};
 use crate::options::AuthOptions;
@@ -11,30 +11,27 @@ use crate::cli::GlobalOptions;
 use crate::options::ImageOptions;
 use crate::registry;
 
-pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
+pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
     let authfile = m
-        .get_one::<String>("authfile")
+        .string_opt("authfile")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
     let compat_auth_file = m
-        .get_one::<String>("compat-auth-file")
+        .string_opt("compat-auth-file")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
     if authfile.is_some() && compat_auth_file.is_some() {
         bail!("options for paths to the credential file and to the Docker-compatible credential file can not be set simultaneously");
     }
     let cert_dir = m
-        .get_one::<String>("cert-dir")
+        .string_opt("cert-dir")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
-    let tls_verify = m.get_one::<bool>("tls-verify").copied();
+    let tls_verify = m.opt_bool("tls-verify");
     let get_login = m.get_flag("get-login");
     let verbose = m.get_flag("verbose");
 
-    let positional: Vec<String> = m
-        .get_many::<String>("REGISTRY")
-        .map(|v| v.cloned().collect())
-        .unwrap_or_default();
+    let positional: Vec<String> = args.to_vec();
     if positional.is_empty() {
         bail!("please provide a registry to log in to");
     }
@@ -73,8 +70,8 @@ pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
         }
     }
 
-    let username_flag = m.get_one::<String>("username").filter(|v| !v.is_empty());
-    let password_flag = m.get_one::<String>("password").filter(|v| !v.is_empty());
+    let username_flag = m.string_opt("username").filter(|v| !v.is_empty());
+    let password_flag = m.string_opt("password").filter(|v| !v.is_empty());
     let password_stdin = m.get_flag("password-stdin");
 
     if password_flag.is_some() && password_stdin {
@@ -113,7 +110,7 @@ pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
         .map(|s| s.username.clone())
         .unwrap_or_default();
     let username = match username_flag {
-        Some(user) => user.clone(),
+        Some(user) => user.to_string(),
         None => {
             if stored_username.is_empty() {
                 print!("Username: ");
@@ -138,7 +135,7 @@ pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
         bail!("username required");
     }
     let password = if let Some(pass) = password_flag {
-        pass.clone()
+        pass.to_string()
     } else if password_stdin {
         let mut buffer = String::new();
         std::io::stdin().lock().read_to_string(&mut buffer)?;

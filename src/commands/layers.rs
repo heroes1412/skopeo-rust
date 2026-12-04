@@ -2,36 +2,39 @@
 //! `layers-*` directory using the `dir:` destination layout.
 
 use anyhow::{Context, Result};
-use clap::ArgMatches;
+use crate::pflag::FlagSet;
 
 use crate::cli::{self, GlobalOptions};
 use crate::digest::Digest;
 use crate::reference::ImageReference;
 use crate::transports::{open_source, ImageDestination};
 
-pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
+pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
     eprintln!("DEPRECATED: skopeo layers is deprecated in favor of skopeo copy");
-    let opts = cli::image_options_from(m, "", global, None)?;
-    let name = m.get_one::<String>("IMAGE-NAME").expect("required");
-    let wanted: Vec<String> = m
-        .get_many::<String>("LAYERS")
-        .map(|values| values.cloned().collect::<Vec<String>>())
-        .unwrap_or_default()
-        .into_iter()
+
+    if args.is_empty() {
+        return Err(super::usage_error("at least one argument expected"));
+    }
+    let name = &args[0];
+    let wanted: Vec<String> = args[1..]
+        .iter()
         .map(|d| {
             if d.contains(':') {
-                d
+                d.clone()
             } else {
                 format!("sha256:{d}")
             }
         })
         .collect();
+    let opts = cli::image_options_from(m, "", global, None)?;
+
+    // Parse/open the image source before validating layer digests (upstream order).
+    let reference = ImageReference::parse(name)?;
+    let mut src = open_source(&reference, &opts)?;
+
     for digest in &wanted {
         Digest::parse(digest).with_context(|| format!("invalid layer digest {digest:?}"))?;
     }
-
-    let reference = ImageReference::parse(name)?;
-    let mut src = open_source(&reference, &opts)?;
 
     let top = src.manifest().context("reading source manifest")?;
     let parsed = top.parse_manifest()?;

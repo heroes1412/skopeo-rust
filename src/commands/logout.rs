@@ -1,24 +1,24 @@
 //! `skopeo logout`.
 
 use anyhow::{bail, Result};
-use clap::ArgMatches;
+use crate::pflag::FlagSet;
 
 use crate::cli::GlobalOptions;
 use crate::auth::{self, AuthFile};
 
-pub fn run(m: &ArgMatches, _global: &GlobalOptions) -> Result<()> {
+pub fn run(m: &FlagSet, args: &[String], _global: &GlobalOptions) -> Result<()> {
     let authfile = m
-        .get_one::<String>("authfile")
+        .string_opt("authfile")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
     let compat_auth_file = m
-        .get_one::<String>("compat-auth-file")
+        .string_opt("compat-auth-file")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
     let authfile = authfile.or(compat_auth_file);
 
     if m.get_flag("all") {
-        if m.get_one::<String>("REGISTRY").is_some() {
+        if !args.is_empty() {
             bail!("--all takes no arguments");
         }
         let mut file = AuthFile::load(authfile.as_deref())?;
@@ -35,10 +35,7 @@ pub fn run(m: &ArgMatches, _global: &GlobalOptions) -> Result<()> {
         return Ok(());
     }
 
-    let positional: Vec<String> = m
-        .get_many::<String>("REGISTRY")
-        .map(|v| v.cloned().collect())
-        .unwrap_or_default();
+    let positional: Vec<String> = args.to_vec();
     if positional.is_empty() {
         bail!("please provide a registry to log out from");
     }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use clap::ArgMatches;
+use crate::pflag::FlagSet;
 use serde::Deserialize;
 
 use crate::cli::{self, GlobalOptions};
@@ -55,9 +55,15 @@ struct RegistrySyncConfig {
     cert_dir: Option<String>,
 }
 
-pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
-    let source_transport = m.get_one::<String>("src").map(String::as_str).unwrap_or("");
-    let dest_transport = m.get_one::<String>("dest").map(String::as_str).unwrap_or("");
+pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
+
+    if args.len() != 2 {
+        return Err(super::usage_error("exactly two arguments expected"));
+    }
+    let (source_arg, destination_arg) = (&args[0], &args[1]);
+
+    let source_transport = m.string_opt("src").unwrap_or("");
+    let dest_transport = m.string_opt("dest").unwrap_or("");
     if source_transport.is_empty() {
         bail!("a source transport must be specified");
     }
@@ -74,18 +80,6 @@ pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
         bail!("sync from 'dir' to 'dir' not implemented, consider using rsync instead");
     }
 
-    let mut positional: Vec<String> = Vec::new();
-    if let Some(values) = m.get_many::<String>("SOURCE") {
-        positional.extend(values.cloned());
-    }
-    if let Some(values) = m.get_many::<String>("DESTINATION") {
-        positional.extend(values.cloned());
-    }
-    if positional.len() != 2 {
-        bail!("exactly two arguments expected");
-    }
-    let (source_arg, destination_arg) = (&positional[0], &positional[1]);
-
     if m.get_flag("remove-signatures") && m.get_flag("remove-list-signatures") {
         bail!("only one of --remove-signatures and --remove-list-signatures can be specified");
     }
@@ -95,30 +89,30 @@ pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
         "sign-by-sigstore",
         "sign-by-sigstore-private-key",
     ] {
-        if let Some(value) = m.get_one::<String>(flag).filter(|v| !v.is_empty()) {
+        if let Some(value) = m.string_opt(flag).filter(|v| !v.is_empty()) {
             bail!("signing with {flag}={value:?} is not supported by this port");
         }
     }
 
     let mut src_opts = cli::image_options_from(m, "src-", global, Some("tls-verify"))?;
     let mut dest_opts = cli::image_options_from(m, "dest-", global, Some("tls-verify"))?;
-    let (retries, delay) = cli::retry_options(m)?;
+    let (retries, delay) = cli::retry_options(m);
     src_opts.retries = retries;
     src_opts.retry_delay = delay;
     dest_opts.retries = retries;
     dest_opts.retry_delay = delay;
 
     let scoped = m.get_flag("scoped");
-    let append_suffix = m.get_one::<String>("append-suffix").cloned().unwrap_or_default();
+    let append_suffix = m.string_opt("append-suffix").unwrap_or_default().to_string();
     let dry_run = m.get_flag("dry-run");
     let keep_going = m.get_flag("keep-going");
     let digest_file = m
-        .get_one::<String>("digestfile")
+        .string_opt("digestfile")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
 
     let mut format = None;
-    if let Some(value) = m.get_one::<String>("format").filter(|v| !v.is_empty()) {
+    if let Some(value) = m.string_opt("format").filter(|v| !v.is_empty()) {
         format = Some(ManifestFormat::parse(value)?);
     }
 
@@ -144,7 +138,7 @@ pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
             }
             Some(std::io::BufWriter::new(
                 std::fs::File::create(path)
-                    .with_context(|| format!("creating digest file: {:?}", path.display()))?,
+                    .with_context(|| format!("creating digest file: {}", path.display()))?,
             ))
         }
         _ => None,
@@ -174,6 +168,14 @@ pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
                 },
                 dest_suffix,
                 append_suffix
+            );
+            util::slog_line(
+                "DEBUG",
+                "Destination resolved",
+                &[
+                    ("transport", dest_transport.to_string()),
+                    ("destination", destination_string.clone()),
+                ],
             );
             let destination_ref = match dest_transport {
                 "docker" => ImageReference::Docker(DockerReference::parse(&destination_string)?),
@@ -346,7 +348,16 @@ fn discover_docker(source_arg: &str, opts: &ImageOptions) -> Result<RepoGroup> {
         )
     })?;
     let mut plans = Vec::new();
-    if base.tag.is_some() || base.digest.is_some() {
+    let tagged = base.tag.is_some() || base.digest.is_some();
+    util::slog_line(
+        "INFO",
+        "Tag presence check",
+        &[
+            ("imagename", source_arg.to_string()),
+            ("tagged", tagged.to_string()),
+        ],
+    );
+    if tagged {
         plans.push(Planned {
             source: ImageReference::Docker(base.clone()),
             source_name: format!("docker://{}", base.familiar_name()),
@@ -356,8 +367,12 @@ fn discover_docker(source_arg: &str, opts: &ImageOptions) -> Result<RepoGroup> {
         return Ok(RepoGroup { plans });
     }
     // Tag-less: list all tags in the repository.
+    let name = base.familiar_name();
+    util::slog_line("INFO", "Getting tags", &[("image", name.clone())]);
     let mut client = crate::registry::RegistryClient::new(&base, opts, "pull")?;
-    let tags = client.list_tags()?;
+    let tags = client
+        .list_tags()
+        .with_context(|| format!("determining repository tags for repo {name}"))?;
     if tags.is_empty() {
         bail!("no images to sync found in {:?}", source_arg);
     }
@@ -484,7 +499,7 @@ fn discover_yaml(path: &Path, global: &GlobalOptions, cli_src_opts: &ImageOption
                     util::slog_line(
                         "ERROR",
                         "Error parsing repository name, skipping",
-                        &[("repo", full.clone()), ("err", format!("{err:#}"))],
+                        &[("repo", full.clone()), ("registry", registry.clone()), ("err", format!("{err:#}"))],
                     );
                     return None;
                 }
@@ -494,8 +509,8 @@ fn discover_yaml(path: &Path, global: &GlobalOptions, cli_src_opts: &ImageOption
                 Err(err) => {
                     util::slog_line(
                         "ERROR",
-                        "Error querying registry, skipping",
-                        &[("repo", full), ("err", format!("{err:#}"))],
+                        "Error processing repo, skipping",
+                        &[("repo", full), ("registry", registry.clone()), ("err", format!("{err:#}"))],
                     );
                     None
                 }
@@ -504,10 +519,27 @@ fn discover_yaml(path: &Path, global: &GlobalOptions, cli_src_opts: &ImageOption
 
         let mut plans = Vec::new();
         for (repo, tags) in &cfg.images {
+            util::slog_line(
+                "INFO",
+                "Processing repo",
+                &[("repo", repo.clone()), ("registry", registry.clone())],
+            );
             let tags: Vec<String> = if tags.is_empty() {
+                util::slog_line(
+                    "INFO",
+                    "Querying registry for image tags",
+                    &[("repo", repo.clone()), ("registry", registry.clone())],
+                );
                 match all_tags(repo) {
                     Some(tags) if !tags.is_empty() => tags,
-                    _ => continue,
+                    _ => {
+                        util::slog_line(
+                            "WARN",
+                            "No refs to sync found",
+                            &[("repo", repo.clone()), ("registry", registry.clone())],
+                        );
+                        continue;
+                    }
                 }
             } else {
                 tags.clone()
@@ -518,47 +550,92 @@ fn discover_yaml(path: &Path, global: &GlobalOptions, cli_src_opts: &ImageOption
             }
         }
         for (repo, pattern) in &cfg.images_by_tag_regex {
+            util::slog_line(
+                "INFO",
+                "Processing repo",
+                &[("repo", repo.clone()), ("registry", registry.clone())],
+            );
             let regex = match regex_lite::Regex::new(pattern) {
                 Ok(regex) => regex,
                 Err(err) => {
-                    util::slog_line(
-                        "ERROR",
-                        &format!("{err}"),
-                        &[("repo", repo.clone()), ("pattern", pattern.clone())],
-                    );
+                    util::slog_line("ERROR", &format!("{err}"), &[]);
                     continue;
                 }
             };
+            util::slog_line(
+                "INFO",
+                "Querying registry for image tags",
+                &[("repo", repo.clone()), ("registry", registry.clone())],
+            );
             let Some(tags) = all_tags(repo) else { continue };
+            let mut matched = 0usize;
             for tag in tags {
                 if regex.is_match(&tag) {
+                    matched += 1;
                     push_plan(&mut plans, &registry_host, &repository_prefix, repo, &tag, &src_opts);
                 }
             }
+            if matched == 0 {
+                util::slog_line(
+                    "WARN",
+                    "No refs to sync found",
+                    &[("repo", repo.clone()), ("registry", registry.clone())],
+                );
+            }
         }
         for (repo, constraint) in &cfg.images_by_semver {
+            util::slog_line(
+                "INFO",
+                "Processing repo",
+                &[("repo", repo.clone()), ("registry", registry.clone())],
+            );
             let req = match parse_semver_constraint(constraint) {
                 Ok(req) => req,
                 Err(err) => {
-                    util::slog_line(
-                        "ERROR",
-                        &format!("{err}"),
-                        &[("repo", repo.clone()), ("constraint", constraint.clone())],
-                    );
+                    util::slog_line("ERROR", &format!("{err}"), &[]);
                     continue;
                 }
             };
+            util::slog_line(
+                "INFO",
+                "Querying registry for image tags",
+                &[("repo", repo.clone()), ("registry", registry.clone())],
+            );
             let Some(tags) = all_tags(repo) else { continue };
+            let mut matched = 0usize;
             for tag in tags {
-                if let Some(version) = parse_masterminds_version(&tag) {
-                    if req.matches(&version) {
+                match parse_masterminds_version(&tag) {
+                    Some(version) if req.matches(&version) => {
+                        matched += 1;
                         push_plan(&mut plans, &registry_host, &repository_prefix, repo, &tag, &src_opts);
                     }
+                    Some(_) => {}
+                    None => util::slog_line(
+                        "DEBUG",
+                        "Tag cannot be parsed as semver, skipping",
+                        &[("tag", tag.clone()), ("repo", repo.clone()), ("registry", registry.clone())],
+                    ),
                 }
+            }
+            if matched == 0 {
+                util::slog_line(
+                    "WARN",
+                    "No refs to sync found",
+                    &[("repo", repo.clone()), ("registry", registry.clone())],
+                );
             }
         }
         if !plans.is_empty() {
             groups.push(RepoGroup { plans });
+        } else if cfg.images.is_empty()
+            && cfg.images_by_tag_regex.is_empty()
+            && cfg.images_by_semver.is_empty()
+        {
+            util::slog_line(
+                "WARN",
+                "No images specified for registry",
+                &[("registry", registry.clone())],
+            );
         }
     }
     groups
@@ -616,7 +693,8 @@ fn push_plan(
             "ERROR",
             "Error processing ref, skipping",
             &[
-                ("ref", format!("{registry_host}/{repo}:{tag_or_digest}")),
+                ("ref", tag_or_digest.to_string()),
+                ("repo", format!("{registry_host}/{repo}")),
                 ("err", format!("{err:#}")),
             ],
         );

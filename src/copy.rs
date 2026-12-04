@@ -267,8 +267,9 @@ pub fn copy_image(
     dest.commit().context("committing image destination")?;
 
     if let Some(path) = &opts.digest_file {
-        util::atomic_write(path, written_digest.as_bytes())
-            .with_context(|| format!("writing digest to {}", path.display()))?;
+        util::atomic_write(path, written_digest.as_bytes()).with_context(|| {
+            format!("writing digest to file {:?}", path.display().to_string())
+        })?;
     }
     let _ = written_bytes;
     Ok(written_digest)
@@ -799,5 +800,5 @@ pub fn copy_image_names(
 pub fn manifest_digest_from_file(path: &Path) -> Result<String> {
     let bytes = std::fs::read(path)
         .with_context(|| format!("reading manifest from {}", path.display()))?;
-    manifest_digest_from_bytes(&bytes).with_context(|| format!("computing digest of {}", path.display()))
+    manifest_digest_from_bytes(&bytes).context("computing digest")
 }

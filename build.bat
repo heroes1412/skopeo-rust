@@ -34,6 +34,9 @@ if not errorlevel 1 (
     popd
 )
 
+REM silence non-fatal warnings in output
+if not defined RUSTFLAGS (set "RUSTFLAGS=-Awarnings") else (set "RUSTFLAGS=%RUSTFLAGS% -Awarnings")
+
 where cargo >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] cargo not found in PATH. Install Rust: https://rustup.rs
@@ -64,6 +67,19 @@ for %%T in (%TARGETS%) do (
             echo           pip install ziglang    ^(or: winget install zig.zig^)
             exit /b 1
         )
+        call :find_zig
+        if not defined ZIG_DIR (
+            echo [ERROR] `zig` not found. cargo-zigbuild needs Zig.
+            echo   Looked for zig.exe on PATH and under %%LOCALAPPDATA%%\zig\zig-*-windows-*
+            echo   Install it once, either way:
+            echo     winget install zig.zig   OR   pip install ziglang
+            echo   OR download a Windows build from https://ziglang.org/download/
+            echo   and extract it to %%LOCALAPPDATA%%\zig\zig-x86_64-windows-^<ver^>
+            exit /b 1
+        )
+        set "PATH=!ZIG_DIR!;!PATH!"
+        REM ensure the rustup target std is installed
+        rustup target add %%T >nul 2>&1
         cargo zigbuild --release --target %%T
     ) else (
         cargo build --release --target %%T
@@ -90,4 +106,15 @@ for %%T in (%TARGETS%) do (
 
 echo.
 echo     all artifacts in %OUTDIR%
+exit /b 0
+
+:find_zig
+set "ZIG_DIR="
+for /d %%D in ("%LOCALAPPDATA%\zig\zig-*-windows-*") do (
+    if exist "%%~fD\zig.exe" set "ZIG_DIR=%%~fD"
+)
+if not defined ZIG_DIR for /f "delims=" %%P in ('where zig 2^>nul') do (
+    if not defined ZIG_DIR set "ZIG_DIR=%%~dpP"
+)
+if defined ZIG_DIR if "!ZIG_DIR:~-1!"=="\" set "ZIG_DIR=!ZIG_DIR:~0,-1!"
 exit /b 0

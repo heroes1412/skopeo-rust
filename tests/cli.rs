@@ -84,8 +84,8 @@ fn version_outputs_version() {
         .arg("--version")
         .assert()
         .success()
-        .stdout(contains("skopeo version 1.24.1-rs"))
-        .stdout(contains("Rust port, forked from skopeo v1.24.1"));
+        .stdout(contains("skopeo version 1.25.2"))
+        ;
 }
 
 #[test]

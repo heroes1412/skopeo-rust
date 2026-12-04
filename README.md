@@ -1,7 +1,7 @@
 # skopeo — skopeo ported to Rust
 
 `skopeo` is a Rust port of [skopeo](https://github.com/podman-container-tools/skopeo),
-living in `Rust-Base/` of the skopeo tree. It re-implements the skopeo CLI
+living in this forked skopeo tree. It re-implements the skopeo CLI
 (command names, flags, output shapes and exit codes) on top of a small,
 dependency-lean Rust core instead of the Go `containers/image` stack.
 

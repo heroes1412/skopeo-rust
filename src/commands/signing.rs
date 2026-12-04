@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
-use clap::ArgMatches;
+use crate::pflag::FlagSet;
 
 use crate::commands::write_stdout;
 use crate::util;
@@ -38,15 +38,22 @@ fn signature_payload(digest: &str, reference: &str, creator: Option<&str>, times
     serde_json::to_vec(&payload).expect("payload serializes")
 }
 
-pub fn standalone_sign(m: &ArgMatches) -> Result<i32> {
-    let manifest_path = m.get_one::<String>("MANIFEST").expect("required");
-    let docker_reference = m.get_one::<String>("DOCKER-REFERENCE").expect("required");
-    let fingerprint = m.get_one::<String>("KEY-FINGERPRINT").expect("required");
-    let output = m.get_one::<String>("output").expect("required");
-    let passphrase_file = m.get_one::<String>("passphrase-file").filter(|v| !v.is_empty());
+pub fn standalone_sign(m: &FlagSet, args: &[String]) -> Result<i32> {
+    let positional: &[String] = args;
+    if positional.len() != 3 {
+        return Err(super::usage_error("exactly three arguments expected"));
+    }
+    let output = m.string_opt("output").filter(|v| !v.is_empty());
+    if output.is_none() {
+        return Err(super::usage_error("--output must be specified"));
+    }
+    let (manifest_path, docker_reference, fingerprint) =
+        (&positional[0], &positional[1], &positional[2]);
+    let output = output.unwrap();
+    let passphrase_file = m.string_opt("passphrase-file").filter(|v| !v.is_empty());
 
     let manifest_bytes = std::fs::read(manifest_path)
-        .with_context(|| format!("reading manifest {manifest_path:?}"))?;
+        .with_context(|| format!("reading {}", manifest_path))?;
     let digest = manifest_digest_from_bytes(&manifest_bytes)?;
     // Go embeds the docker reference string as given, without normalizing.
     let _ = DockerReference::parse(docker_reference)
@@ -90,14 +97,26 @@ pub fn standalone_sign(m: &ArgMatches) -> Result<i32> {
     Ok(0)
 }
 
-pub fn standalone_verify(m: &ArgMatches) -> Result<i32> {
-    let manifest_path = m.get_one::<String>("MANIFEST").expect("required");
-    let docker_reference = m.get_one::<String>("DOCKER-REFERENCE").expect("required");
-    let fingerprints_arg = m.get_one::<String>("KEY-FINGERPRINTS").expect("required");
-    let signature_path = m.get_one::<String>("SIGNATURE").expect("required");
+pub fn standalone_verify(m: &FlagSet, args: &[String]) -> Result<i32> {
+    let positional: &[String] = args;
+    if positional.len() != 4 {
+        return Err(super::usage_error("exactly four arguments expected"));
+    }
+    let (manifest_path, docker_reference, fingerprints_arg, signature_path) = (
+        &positional[0],
+        &positional[1],
+        &positional[2],
+        &positional[3],
+    );
     let public_key_file = m
-        .get_one::<String>("public-key-file")
+        .string_opt("public-key-file")
         .filter(|v| !v.is_empty());
+    // Upstream reads the key file up front, so a missing file is reported as
+    // "reading public keys from ...".
+    if let Some(path) = public_key_file {
+        std::fs::read(path)
+            .with_context(|| format!("reading public keys from {}", path))?;
+    }
 
     let fingerprints: Vec<String> = fingerprints_arg
         .split(',')
@@ -113,7 +132,7 @@ pub fn standalone_verify(m: &ArgMatches) -> Result<i32> {
     }
 
     let manifest_bytes = std::fs::read(manifest_path)
-        .with_context(|| format!("reading manifest {manifest_path:?}"))?;
+        .with_context(|| format!("reading manifest from {}", manifest_path))?;
     let expected_digest = manifest_digest_from_bytes(&manifest_bytes)?;
     let reference = DockerReference::parse(docker_reference)
         .with_context(|| format!("parsing docker reference {docker_reference:?}"))?;
@@ -201,14 +220,18 @@ pub fn standalone_verify(m: &ArgMatches) -> Result<i32> {
     Ok(0)
 }
 
-pub fn untrusted_dump(m: &ArgMatches) -> Result<i32> {
-    let signature_path = m.get_one::<String>("SIGNATURE").expect("required");
+pub fn untrusted_dump(_m: &FlagSet, args: &[String]) -> Result<i32> {
+    let positional: &[String] = args;
+    if positional.len() != 1 {
+        return Err(super::usage_error("exactly one argument expected"));
+    }
+    let signature_path = &positional[0];
     let bytes = std::fs::read(signature_path)
-        .with_context(|| format!("reading signature {signature_path:?}"))?;
+        .with_context(|| format!("reading untrusted signature from {signature_path}"))?;
 
     let payload = extract_signed_payload(&bytes)?;
     let payload: serde_json::Value =
-        serde_json::from_slice(&payload).context("parsing signature payload")?;
+        serde_json::from_slice(&payload).context("decoding untrusted signature")?;
     let digest = payload
         .pointer("/critical/image/docker-manifest-digest")
         .and_then(|v| v.as_str())

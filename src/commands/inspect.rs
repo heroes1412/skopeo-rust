@@ -1,7 +1,7 @@
 //! `skopeo inspect`.
 
 use anyhow::{bail, Context, Result};
-use clap::ArgMatches;
+use crate::pflag::FlagSet;
 
 use crate::cli::{self, GlobalOptions};
 use crate::commands::write_stdout;
@@ -11,25 +11,20 @@ use crate::reference::ImageReference;
 use crate::registry::HttpStatusError;
 use crate::util;
 
-pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
+pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
+    // Upstream validates the positional count before touching any flags.
+
+    if args.len() != 1 {
+        return Err(super::usage_error("exactly one argument expected"));
+    }
+    let name = &args[0];
+
     let opts = cli::image_options_from(m, "", global, None)?;
     let raw = m.get_flag("raw");
     let config = m.get_flag("config");
-    let format = m.get_one::<String>("format").map(String::as_str).unwrap_or("");
+    let format = m.string_opt("format").unwrap_or("");
     let no_tags = m.get_flag("no-tags");
-    let digest_algorithm = m
-        .get_one::<String>("manifest-digest")
-        .map(String::as_str)
-        .unwrap_or("");
-
-    let positional: Vec<String> = m
-        .get_many::<String>("IMAGE-NAME")
-        .map(|v| v.cloned().collect())
-        .unwrap_or_default();
-    if positional.len() != 1 {
-        bail!("exactly one argument expected");
-    }
-    let name = &positional[0];
+    let digest_algorithm = m.string_opt("manifest-digest").unwrap_or("");
 
     if raw && !format.is_empty() {
         bail!("raw output does not support format option");
@@ -43,10 +38,11 @@ pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
     // digest is computed over, exactly like `image.UnparsedInstance(src, nil)`.
     let top = src
         .manifest()
-        .with_context(|| format!("retrieving manifest for image {name:?}"))?;
+        .context("retrieving manifest for image")?;
 
     if raw && !config {
-        return write_stdout(&top.bytes);
+        return write_stdout(&top.bytes)
+            .context("writing manifest to standard output");
     }
 
     // Resolve the instance matching the (overridden) platform for config data.
@@ -65,11 +61,13 @@ pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
 
     if config {
         if raw {
-            return write_stdout(&config_bytes);
+            return write_stdout(&config_bytes)
+                .context("writing configuration blob to standard output");
         }
         // Go emits the OCI v1.Image form (fixed field order, 4-space indent).
         let value = oci_image_view(&config_bytes)?;
-        return write_stdout(util::go_json_string(&value)?.as_bytes());
+        return write_stdout(util::go_json_string(&value)?.as_bytes())
+            .context("writing OCI-formatted configuration data to standard output");
     }
 
     // Digest: explicit algorithm, else the config digest's algorithm.
@@ -100,7 +98,11 @@ pub fn run(m: &ArgMatches, global: &GlobalOptions) -> Result<()> {
                         .map(|e| e.status == 403 || e.status == 404)
                         .unwrap_or(false);
                     if blocked {
-                        eprintln!("Registry disallows tag list retrieval; skipping");
+                        util::slog_line(
+                            "WARN",
+                            "Registry disallows tag list retrieval; skipping",
+                            &[],
+                        );
                     } else {
                         return Err(err).context("determining repository tags");
                     }
@@ -295,3 +297,4 @@ fn lookup_path<'a>(value: &'a serde_json::Value, path: &str) -> Result<&'a serde
     }
     Ok(current)
 }
+
