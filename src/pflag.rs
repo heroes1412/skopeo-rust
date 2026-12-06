@@ -5,7 +5,6 @@
 //!
 //! Semantics mirror pflag v1.x as vendored in skopeo v1.25.2.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 // ---------------------------------------------------------------------------
@@ -1147,25 +1146,7 @@ pub fn read_as_csv(val: &str) -> Result<Vec<String>, ParseErr> {
     Ok(fields)
 }
 
-/// Go `strconv.Quote`-ish quoting (Go `%q` for strings).
-pub fn go_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\0' => out.push_str("\\x00"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
+pub use crate::util::go_quote;
 
 /// `trimRightSpace`.
 pub fn trim_right_space(s: &str) -> String {
@@ -1199,5 +1180,95 @@ pub fn replace_once(s: &str, old: &str, new: &str) -> String {
     }
 }
 
-// Re-export BTreeMap usage to silence unused warnings in this module.
-pub type OrderedMap<K, V> = BTreeMap<K, V>;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set() -> FlagSet {
+        let mut fs = FlagSet::new();
+        fs.add(Flag::new("quiet", Kind::Bool, "quiet").shorthand('q'));
+        fs.add(Flag::new("all", Kind::Bool, "all").shorthand('a'));
+        fs.add(Flag::new("format", Kind::OptionalString, "format").shorthand('f'));
+        fs.add(Flag::new("retry-times", Kind::Int, "retries"));
+        fs.add(Flag::new("tls-verify", Kind::OptionalBool, "tls"));
+        fs.add(Flag::new("additional-tag", Kind::StringSlice, "tags"));
+        fs.add(Flag::new("retry-delay", Kind::Duration, "delay"));
+        fs
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_long_short_and_inline_forms() {
+        let mut fs = set();
+        let positional = fs
+            .parse(&args(&["-qa", "src", "--format=oci", "--retry-times", "3", "dest", "-fv2s2"]))
+            .unwrap();
+        assert_eq!(positional, ["src", "dest"]);
+        assert!(fs.get_flag("quiet") && fs.get_flag("all"));
+        assert_eq!(fs.string_opt("format"), Some("v2s2")); // last one wins
+        assert_eq!(fs.opt_int("retry-times"), Some(3));
+    }
+
+    #[test]
+    fn optional_bool_and_terminator() {
+        let mut fs = set();
+        let positional = fs.parse(&args(&["--tls-verify", "x", "--", "--quiet"])).unwrap();
+        // `--tls-verify` has NoOptDefVal "true", so "x" stays positional.
+        assert_eq!(fs.opt_bool("tls-verify"), Some(true));
+        assert_eq!(positional, ["x", "--quiet"]);
+        assert!(!fs.get_flag("quiet"));
+
+        let mut fs = set();
+        fs.parse(&args(&["--tls-verify=false"])).unwrap();
+        assert_eq!(fs.opt_bool("tls-verify"), Some(false));
+    }
+
+    #[test]
+    fn string_slices_accumulate_csv_values() {
+        let mut fs = set();
+        fs.parse(&args(&["--additional-tag", "a:1,b:2", "--additional-tag=c:3"])).unwrap();
+        assert_eq!(fs.string_list_named("additional-tag"), ["a:1", "b:2", "c:3"]);
+    }
+
+    #[test]
+    fn durations_parse_like_go() {
+        let mut fs = set();
+        fs.parse(&args(&["--retry-delay", "1m30s"])).unwrap();
+        assert_eq!(fs.lookup("retry-delay").unwrap().duration_value(), 90_000_000_000);
+    }
+
+    #[test]
+    fn error_strings_match_pflag() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["--nope"], "unknown flag: --nope"),
+            (&["-z"], "unknown shorthand flag: 'z' in -z"),
+            (&["--retry-times"], "flag needs an argument: --retry-times"),
+            (&["---x"], "bad flag syntax: ---x"),
+            (
+                &["--retry-times", "abc"],
+                "invalid argument \"abc\" for \"--retry-times\" flag: strconv.ParseInt: parsing \"abc\": invalid syntax",
+            ),
+            (
+                &["--retry-delay", "5x"],
+                "invalid argument \"5x\" for \"--retry-delay\" flag: time: unknown unit \"x\" in duration \"5x\"",
+            ),
+            (
+                &["-q=maybe"],
+                "invalid argument \"maybe\" for \"-q, --quiet\" flag: strconv.ParseBool: parsing \"maybe\": invalid syntax",
+            ),
+        ];
+        for (input, expected) in cases {
+            let err = set().parse(&args(input)).unwrap_err();
+            assert_eq!(&err, expected, "input {input:?}");
+        }
+    }
+
+    #[test]
+    fn undefined_help_is_err_help() {
+        assert_eq!(set().parse(&args(&["--help"])).unwrap_err(), ErrHelp::MESSAGE);
+        assert_eq!(set().parse(&args(&["-h"])).unwrap_err(), ErrHelp::MESSAGE);
+    }
+}

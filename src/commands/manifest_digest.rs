@@ -7,7 +7,6 @@ use crate::commands::write_stdout;
 use crate::copy::manifest_digest_from_file;
 
 pub fn run(_m: &FlagSet, args: &[String]) -> Result<()> {
-    
     if args.len() != 1 {
         return Err(super::usage_error("exactly one argument expected"));
     }

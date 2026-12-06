@@ -1,10 +1,11 @@
 //! A faithful reimplementation of the `github.com/spf13/cobra` pieces skopeo
-//! relies on: `Command`, `Traverse`, `Find`, `stripFlags`, `argsMinusFirstX`,
-//! `legacyArgs`, `NoArgs`, `ExactArgs`, `SuggestionsFor`, `execute` order, and
+//! relies on: `Command`, `Traverse`, `Find`, `stripFlags`,
+//! `NoArgs`, `ExactArgs`, `SuggestionsFor`, `execute` order, and
 //! help/usage rendering (`defaultUsageFunc`, `defaultHelpFunc`,
 //! `defaultVersionFunc`, plus skopeo's `usageTemplate` + `adjustUsage`).
 
 use crate::pflag::{rpad, trim_right_space, Flag, FlagSet};
+use crate::util::go_quote;
 
 /// `cobra.Args` rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,16 +229,16 @@ pub fn suggestions_for(cmd: &Command, typed_name: &str, min_distance: usize) -> 
 }
 
 // ---------------------------------------------------------------------------
-// stripFlags / argsMinusFirstX
+// stripFlags
 // ---------------------------------------------------------------------------
 
 /// `isFlagArg`.
-#[allow(dead_code)]
-fn is_flag_arg(arg: &str) -> bool {
+pub(crate) fn is_flag_arg(arg: &str) -> bool {
     arg.starts_with('-') && arg.len() > 1
 }
 
-fn has_no_opt_def_val(name: &str, flags: &FlagSet) -> bool {
+/// `hasNoOptDefVal`.
+pub(crate) fn has_no_opt_def_val(name: &str, flags: &FlagSet) -> bool {
     flags
         .lookup(name)
         .and_then(|f| f.kind.no_opt_def_val())
@@ -245,7 +246,8 @@ fn has_no_opt_def_val(name: &str, flags: &FlagSet) -> bool {
         .unwrap_or(false)
 }
 
-fn short_has_no_opt_def_val(name: &str, flags: &FlagSet) -> bool {
+/// `shortHasNoOptDefVal`.
+pub(crate) fn short_has_no_opt_def_val(name: &str, flags: &FlagSet) -> bool {
     if name.is_empty() {
         return false;
     }
@@ -290,67 +292,8 @@ pub fn strip_flags(args: &[String], flags: &FlagSet) -> Vec<String> {
     commands
 }
 
-/// `argsMinusFirstX`.
-pub fn args_minus_first_x(args: &[String], x: &str, flags: &FlagSet) -> Vec<String> {
-    if args.is_empty() {
-        return args.to_vec();
-    }
-    let mut i = 0;
-    let mut check = true;
-    while i < args.len() {
-        let s = &args[i];
-        if check {
-            if s == "--" {
-                check = false;
-                i += 1;
-                continue;
-            }
-            if s.starts_with("--") && !s.contains('=') && !has_no_opt_def_val(&s[2..], flags) {
-                i += 2;
-                continue;
-            }
-            if s.starts_with('-') && !s.contains('=') && s.len() == 2 && !short_has_no_opt_def_val(&s[1..], flags) {
-                i += 2;
-                continue;
-            }
-            if !s.starts_with('-') && s == x {
-                let mut ret = args[..i].to_vec();
-                ret.extend(args[i + 1..].iter().cloned());
-                return ret;
-            }
-        }
-        i += 1;
-    }
-    args.to_vec()
-}
-
-// ---------------------------------------------------------------------------
-// Args validation
-// ---------------------------------------------------------------------------
-
-/// `legacyArgs`.
-pub fn legacy_args(cmd: &Command, args: &[String], has_parent: bool) -> Result<(), String> {
-    if !cmd.has_subcommands() {
-        return Ok(());
-    }
-    if !has_parent && !args.is_empty() {
-        let first = &args[0];
-        let sugg = suggestions_for(cmd, first, 2);
-        if sugg.is_empty() {
-            return Err(format!("unknown command {} for {}", go_quote(first), go_quote(&cmd.command_path(""))));
-        }
-        let joined = sugg.join("\n\t");
-        return Err(format!(
-            "unknown command {} for {}\n\nDid you mean this?\n\t{joined}\n\n",
-            go_quote(first),
-            go_quote(&cmd.command_path(""))
-        ));
-    }
-    Ok(())
-}
-
 /// `ValidateArgs`.
-pub fn validate_args(cmd: &Command, args: &[String], _has_parent: bool) -> Result<(), String> {
+pub fn validate_args(cmd: &Command, args: &[String]) -> Result<(), String> {
     match cmd.args_rule {
         ArgsRule::Arbitrary => Ok(()), // `cobra.ArbitraryArgs`; `legacyArgs` is applied by `Find`, not `Traverse`
         ArgsRule::NoArgs => {
@@ -368,16 +311,12 @@ pub fn validate_args(cmd: &Command, args: &[String], _has_parent: bool) -> Resul
     }
 }
 
-fn go_quote(s: &str) -> String {
-    crate::pflag::go_quote(s)
-}
-
 // ---------------------------------------------------------------------------
 // Help / usage rendering
 // ---------------------------------------------------------------------------
 
 /// `defaultUsageFunc`.
-pub fn render_default_usage(cmd: &Command, parent_path: &str, parents_persistent: &[Flag], _name_padding: usize) -> String {
+pub fn render_default_usage(cmd: &Command, parent_path: &str, parents_persistent: &[Flag]) -> String {
     let mut out = String::from("Usage:");
 
     let local = cmd.local_flags(parents_persistent);
@@ -431,7 +370,7 @@ pub fn render_default_usage(cmd: &Command, parent_path: &str, parents_persistent
 }
 
 /// skopeo `usageTemplate` + `adjustUsage`.
-pub fn render_skopeo_usage(cmd: &Command, parent_path: &str, parents_persistent: &[Flag], _name_padding: usize) -> String {
+pub fn render_skopeo_usage(cmd: &Command, parent_path: &str, parents_persistent: &[Flag]) -> String {
     let mut out = String::from("Usage:");
 
     let local = cmd.local_flags(parents_persistent);
@@ -486,16 +425,16 @@ fn flag_usages_str(flags: &[Flag]) -> String {
 }
 
 /// `UsageString`.
-pub fn usage_string(cmd: &Command, parent_path: &str, parents_persistent: &[Flag], name_padding: usize) -> String {
+pub fn usage_string(cmd: &Command, parent_path: &str, parents_persistent: &[Flag]) -> String {
     if cmd.adjusted_usage {
-        render_skopeo_usage(cmd, parent_path, parents_persistent, name_padding)
+        render_skopeo_usage(cmd, parent_path, parents_persistent)
     } else {
-        render_default_usage(cmd, parent_path, parents_persistent, name_padding)
+        render_default_usage(cmd, parent_path, parents_persistent)
     }
 }
 
 /// `defaultHelpFunc`.
-pub fn render_help(cmd: &Command, parent_path: &str, parents_persistent: &[Flag], name_padding: usize) -> String {
+pub fn render_help(cmd: &Command, parent_path: &str, parents_persistent: &[Flag]) -> String {
     let mut usage_text = if !cmd.long.is_empty() {
         cmd.long.clone()
     } else {
@@ -510,7 +449,7 @@ pub fn render_help(cmd: &Command, parent_path: &str, parents_persistent: &[Flag]
         out.push('\n');
     }
     if cmd.runnable || cmd.has_subcommands() {
-        out.push_str(&usage_string(cmd, parent_path, parents_persistent, name_padding));
+        out.push_str(&usage_string(cmd, parent_path, parents_persistent));
     }
     out
 }

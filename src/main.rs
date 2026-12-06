@@ -9,9 +9,8 @@ fn real_main() -> i32 {
     // argv without argv[0]
     let argv: Vec<String> = std::env::args().skip(1).collect();
 
-    // upstream version string (no commit for this forked build): `skopeo version X`
-    let version = skopeo::cli::CLI_VERSION;
+    let version = skopeo::cli_version();
 
     let app = skopeo::cli::build_app();
-    skopeo::cli::run_cli(&app, &argv, version)
+    skopeo::cli::run_cli(&app, &argv, &version)
 }

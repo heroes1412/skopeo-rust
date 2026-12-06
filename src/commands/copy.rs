@@ -16,11 +16,7 @@ pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
     if args.len() != 2 {
         return Err(super::usage_error("exactly two arguments expected"));
     }
-
-    // `commandAction`: `opts.deprecatedTLSVerify.warnIfUsed(["--src-tls-verify","--dest-tls-verify"])`
-    // happens before image parsing on the success path. It's handled inside
-    // `image_options_from` via `deprecated`; upstream warns once. We rely on
-    // `image_options_from`. See cli.rs.
+    cli::warn_deprecated_tls_verify(m, &["--src-tls-verify", "--dest-tls-verify"]);
 
     let src_opts = with_retry(
         cli::image_options_from(m, "src-", global, Some("tls-verify"))?,
@@ -86,9 +82,9 @@ pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
             .with_context(|| format!("parsing --sign-identity: {identity:?}"))?;
         bail!("signing is not supported by this port");
     }
-    // `--image-parallel-copies` / `--strip-removed-platforms` are accepted no-ops.
-    let _ = m.lookup("image-parallel-copies");
-    let _ = m.get_flag("strip-removed-platforms");
+    // `--image-parallel-copies` only tunes concurrency, which this sequential
+    // port does not have; it is accepted and ignored.
+    opts.strip_removed_platforms = m.get_flag("strip-removed-platforms");
 
     // Destination compression options (dir: destination).
     opts.dest_compress = m.get_flag("dest-compress");

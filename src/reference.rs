@@ -325,7 +325,8 @@ impl ImageReference {
 impl fmt::Display for ImageReference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ImageReference::Docker(r) => write!(f, "docker://{r}")?,
+            // `transports.ImageName`: the transport prefix exactly once.
+            ImageReference::Docker(r) => write!(f, "docker://{}", r.familiar_name())?,
             ImageReference::Dir(p) => write!(f, "dir:{}", p.display())?,
             ImageReference::Oci { path, reference } => {
                 write!(f, "oci:{}:{reference}", path.display())?
@@ -336,7 +337,7 @@ impl fmt::Display for ImageReference {
             ImageReference::DockerArchive { path, reference } => {
                 write!(f, "docker-archive:{}", path.display())?;
                 if let Some(r) = reference {
-                    write!(f, ":{r}")?;
+                    write!(f, ":{}", r.familiar_name())?;
                 }
             }
         }

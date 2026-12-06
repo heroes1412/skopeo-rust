@@ -215,10 +215,71 @@ fn stderr_is_tty() -> bool {
     std::io::stderr().is_terminal()
 }
 
-/// slog-style log line as skopeo prints it on stderr: `LEVEL message k=v ...`,
+static DEBUG_LOGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--debug`: `slog.SetLogLoggerLevel(slog.LevelDebug)`.
+pub fn set_debug_logging(enabled: bool) {
+    DEBUG_LOGGING.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `DEBUG` log lines are emitted.
+pub fn debug_logging() -> bool {
+    DEBUG_LOGGING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Go `strconv.Quote` (for printable/ASCII-control input).
+pub fn go_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{07}' => out.push_str("\\a"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0B}' => out.push_str("\\v"),
+            c if (c as u32) < 0x20 || c == '\u{7F}' => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if c.is_control() => {
+                if (c as u32) <= 0xFFFF {
+                    out.push_str(&format!("\\u{:04x}", c as u32))
+                } else {
+                    out.push_str(&format!("\\U{:08x}", c as u32))
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `log/slog`'s `needsQuoting` for text-handler attribute values.
+fn slog_needs_quoting(s: &str) -> bool {
+    if s.is_empty() {
+        return true;
+    }
+    s.chars().any(|c| {
+        if c.is_ascii() {
+            c != '\\' && (c == ' ' || c == '=' || c == '"' || (c as u32) < 0x20 || c == '\u{7F}')
+        } else {
+            c.is_whitespace() || c.is_control()
+        }
+    })
+}
+
+/// A log line as skopeo's default `slog` logger prints it on stderr:
+/// `LEVEL message k=v ...` (values quoted like slog's text handler),
 /// prefixed by `YYYY/MM/DD HH:MM:SS ` when stderr is not a terminal (Go's
 /// `log` flags; the Go timestamp is local time, this port uses UTC).
+/// `DEBUG` lines are emitted only with `--debug`.
 pub fn slog_line(level: &str, message: &str, attrs: &[(&str, String)]) {
+    if level == "DEBUG" && !debug_logging() {
+        return;
+    }
     let mut line = String::new();
     if !stderr_is_tty() {
         line.push_str(&log_timestamp());
@@ -231,7 +292,11 @@ pub fn slog_line(level: &str, message: &str, attrs: &[(&str, String)]) {
         line.push(' ');
         line.push_str(key);
         line.push('=');
-        line.push_str(value);
+        if slog_needs_quoting(value) {
+            line.push_str(&go_quote(value));
+        } else {
+            line.push_str(value);
+        }
     }
     eprintln!("{line}");
 }

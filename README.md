@@ -21,7 +21,7 @@ payload layout, and the registry `Accept` header order all match upstream.
 
 | command | status |
 |---|---|
-| `copy` | full: platform selection with Go's variant compatibility lists, `--multi-arch` (system/all/index-only/platform list), `--all`, `--format oci/v2s2`, `--digestfile` (digest of the pushed manifest), `--additional-tag`, `--dest-compress*` (dir: destination, gzip, `zstd` behind a feature flag), `--dest-decompress`, `--dest-oci-accept-uncompressed-layers`, ineffective-flag warnings, retry flags, verified blob uploads |
+| `copy` | full: platform selection with Go's variant compatibility lists, `--multi-arch` (system/all/index-only/platform list; sparse lists kept unless `--strip-removed-platforms`, with c/image's checks and errors), `--all`, `--format oci/v2s2`, `--digestfile` (digest of the pushed manifest), `--additional-tag`, `--dest-compress*` (dir: destination, gzip, `zstd` behind a feature flag), `--dest-decompress`, `--dest-oci-accept-uncompressed-layers`, ineffective-flag warnings, retry flags, verified blob uploads |
 | `inspect` | full: `--raw`, `--config` (OCI v1.Image view), `--no-tags`, `--manifest-digest sha256/sha384/sha512`, JSON byte-shape matches `inspect.Output` (4-space indent, no `Tag` for schema2/OCI, raw `RepoTags`, `Layers` = manifest digests); `--format` supports `json` and a `.Field`/`{{json .}}` template subset |
 | `list-tags` | docker + docker-archive transports, tag-less reference enforcement, 4-space output |
 | `delete` | resolves the manifest then deletes by digest (scope `*`), like upstream |
@@ -119,7 +119,9 @@ so every target builds without system headers.
 
 ## Divergences from Go skopeo
 
-1. **Signature verification/policy** is not implemented; `--policy`,
+1. **Signature verification/policy** is not implemented (so the c/image
+   "would invalidate signatures" check for `--strip-removed-platforms` never
+   triggers); `--policy`,
    `--insecure-policy`, `--require-signed` are parsed but inert, signatures
    are never copied to destinations (`--remove-signatures` is a no-op), and
    `--sign-by*` flags error out. `standalone-sign`/`standalone-verify` shell
@@ -127,8 +129,10 @@ so every target builds without system headers.
 2. **`generate-sigstore-key`** is not implemented (see table above).
 3. **`containers-storage:` / `docker-daemon:`** transports and
    `registries.conf` mirroring are out of scope.
-4. **schema1 manifests** are detected and refused; Go 5.42 still converts
-   them. `--format v2s1` is accepted at parse time and errors at conversion.
+4. **schema1 manifests** are not copied or converted (Go 5.42 still converts
+   them); `manifest-digest`, `standalone-sign`/`-verify`, `inspect` and
+   `delete` digest signed schema1 manifests over the verified JWS payload, and
+   ambiguous manifests are rejected, as in c/image 5.42. `--format v2s1` is accepted at parse time and errors at conversion.
 5. **`--image-parallel-copies`**: copies are sequential (the flag is accepted
    and ignored). Cross-repo blob mounts (`?mount=&from=`) are not attempted;
    blob existence is checked with HEAD before every upload.
@@ -141,6 +145,11 @@ so every target builds without system headers.
    (same as Go); on Windows the `:` makes those directory names invalid.
 10. `logout` removes all spelling variants of the given key (Go removes
     only the exact key).
+11. **Help examples**: the `Examples:` sections keep upstream's lines first
+    and add commented DevOps recipes (registry-to-registry copy, save to /
+    push from `docker-archive`/`oci-archive`/`dir`, multi-arch, CI login,
+    air-gapped `sync`, YAML `sync`, digest pinning). The root help gains an
+    `Examples:` section. `tests/cli.rs` checks that every example parses.
 
 ## Layout
 

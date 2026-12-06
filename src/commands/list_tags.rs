@@ -12,7 +12,6 @@ use crate::util;
 
 pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
     // Upstream validates the positional count before touching any flags.
-
     if args.len() != 1 {
         return Err(super::usage_error("exactly one non-option argument expected"));
     }

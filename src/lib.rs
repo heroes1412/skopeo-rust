@@ -19,6 +19,7 @@ pub mod commands;
 pub mod copy;
 pub mod digest;
 pub mod manifest;
+pub mod manifest_format;
 pub mod options;
 pub mod reference;
 pub mod registry;
@@ -40,8 +41,23 @@ pub mod _test_support {
 /// The upstream skopeo release this Rust port forked from.
 pub const UPSTREAM_VERSION: &str = "v1.25.2";
 
-/// User agent sent to registries, mirroring `skopeo/<version>`.
+/// The containers/image release vendored by [`UPSTREAM_VERSION`]; it appears
+/// in signatures as the creator (`"atomic " + version.Version`).
+pub const CONTAINERS_IMAGE_VERSION: &str = "5.42.1";
+
+/// This port's version (`<upstream>-rs`), the single source for `--version`
+/// and the `skopeo/<version>` user agent.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// `rootCommand.Version`: the version, plus ` commit: <sha>` when the build
+/// recorded one (upstream uses the `vcs.revision` build setting; the build
+/// scripts here export `SKOPEO_COMMIT`).
+pub fn cli_version() -> String {
+    match option_env!("SKOPEO_COMMIT").filter(|c| !c.is_empty() && *c != "unknown") {
+        Some(commit) => format!("{VERSION} commit: {commit}"),
+        None => VERSION.to_string(),
+    }
+}
 
 pub fn user_agent(opts: &options::ImageOptions) -> String {
     match &opts.user_agent_prefix {

@@ -21,7 +21,6 @@ use crate::util;
 pub use crate::cobra::Command as CobraCommand;
 
 /// `help` flag name.
-pub const CLI_VERSION: &str = "1.25.2";
 pub const HELP_FLAG: &str = "help";
 
 // ---------------------------------------------------------------------------
@@ -97,23 +96,174 @@ const HELP_CMD_LONG: &str = concat!(
     "Simply type skopeo help [path to command] for full details.",
 );
 
-const COPY_EXAMPLE: &str =
-    "skopeo copy docker://quay.io/skopeo/stable:latest docker://registry.example.com/skopeo:latest";
+// The first line(s) of each example are upstream's; the commented recipes
+// after them are additions of this port for day-to-day DevOps use. Every
+// recipe only uses transports and flags this port implements.
+
+/// Root `--help`: the most common workflows at a glance.
+const ROOT_EXAMPLE: &str = concat!(
+    "  # Copy an image between registries, keeping repository and tag\n",
+    "  skopeo copy docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "\n",
+    "  # Same, with logins given directly: user1/pass1 for the source, user2/pass2 for the destination\n",
+    "  skopeo copy --src-creds user1:pass1 --dest-creds user2:pass2 \\\n",
+    "      docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "\n",
+    "  # Save an image from a registry to a file, then push the file to another registry\n",
+    "  skopeo copy docker://registry.example.com/team/app1:1.0 docker-archive:app1-1.0.tar:team/app1:1.0\n",
+    "  skopeo copy docker-archive:app1-1.0.tar docker://mirror.example.com/team/app1:1.0\n",
+    "\n",
+    "  # Look at an image without pulling it, and list the tags of a repository\n",
+    "  skopeo inspect docker://registry.example.com/team/app1:1.0\n",
+    "  skopeo list-tags docker://registry.example.com/team/app1\n",
+    "\n",
+    "  # Mirror every tag of a repository\n",
+    "  skopeo sync --src docker --dest docker registry.example.com/team/app1 mirror.example.com/team\n",
+    "\n",
+    "  # More recipes: skopeo copy --help, skopeo sync --help, skopeo inspect --help, ...",
+);
+
+const COPY_EXAMPLE: &str = concat!(
+    "skopeo copy docker://quay.io/skopeo/stable:latest docker://registry.example.com/skopeo:latest\n",
+    "\n",
+    "# Registry to registry, same repository and tag (promote / mirror one image)\n",
+    "skopeo copy docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "\n",
+    "# Re-tag inside one registry (e.g. promote a release candidate)\n",
+    "skopeo copy docker://registry.example.com/team/app1:1.0-rc1 docker://registry.example.com/team/app1:1.0\n",
+    "\n",
+    "# Credentials on the command line: user1/pass1 for the source, user2/pass2 for the destination\n",
+    "skopeo copy --src-creds user1:pass1 --dest-creds user2:pass2 \\\n",
+    "    docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "\n",
+    "# Same, with separate username/password flags (simpler when the password has special characters)\n",
+    "skopeo copy --src-username user1 --src-password 'p@ss:w0rd$' --dest-username user2 --dest-password pass2 \\\n",
+    "    docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "\n",
+    "# Only one side needs a login (a public source, a private destination)\n",
+    "skopeo copy --dest-creds user2:pass2 docker://docker.io/library/nginx:1.27 docker://mirror.example.com/library/nginx:1.27\n",
+    "\n",
+    "# Push a file to a private registry with user2/pass2\n",
+    "skopeo copy --dest-creds user2:pass2 docker-archive:app1-1.0.tar docker://mirror.example.com/team/app1:1.0\n",
+    "\n",
+    "# CI: keep passwords out of scripts and shell history with variables or a bearer token; inline\n",
+    "# values are still visible in the process list, so `skopeo login --password-stdin` + --authfile is safest\n",
+    "skopeo copy --src-creds \"$SRC_USER:$SRC_PASS\" --dest-creds \"$DST_USER:$DST_PASS\" \\\n",
+    "    docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "skopeo copy --dest-registry-token \"$DST_TOKEN\" docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "skopeo copy --authfile ./auth.json docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "\n",
+    "# Destination with a self-signed certificate or plain HTTP\n",
+    "skopeo copy --dest-tls-verify=false docker://registry.example.com/team/app1:1.0 docker://10.0.0.5:5000/team/app1:1.0\n",
+    "\n",
+    "# Multi-arch: all platforms with identical digests, or only some platforms\n",
+    "skopeo copy --all --preserve-digests docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "skopeo copy --multi-arch=linux/amd64,linux/arm64 --strip-removed-platforms \\\n",
+    "    docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "\n",
+    "# Save to a file: docker-archive (works with `docker load`), oci-archive, or a directory\n",
+    "skopeo copy docker://registry.example.com/team/app1:1.0 docker-archive:app1-1.0.tar:team/app1:1.0\n",
+    "skopeo copy docker://registry.example.com/team/app1:1.0 oci-archive:app1-1.0.oci.tar:1.0\n",
+    "skopeo copy docker://registry.example.com/team/app1:1.0 dir:./app1-1.0\n",
+    "\n",
+    "# Push a saved file (e.g. from `docker save`) to a registry\n",
+    "skopeo copy docker-archive:app1-1.0.tar docker://mirror.example.com/team/app1:1.0\n",
+    "skopeo copy oci-archive:app1-1.0.oci.tar:1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "skopeo copy dir:./app1-1.0 docker://mirror.example.com/team/app1:1.0\n",
+    "\n",
+    "# CI: pin by digest, retry on flaky networks, record the pushed digest\n",
+    "skopeo copy --retry-times 3 --retry-delay 10s --digestfile app1.digest \\\n",
+    "    docker://registry.example.com/team/app1@sha256:<digest> docker://mirror.example.com/team/app1:1.0",
+);
 
 const INSPECT_EXAMPLE: &str = concat!(
     "skopeo inspect docker://registry.fedoraproject.org/fedora\n",
     "skopeo inspect --config docker://docker.io/alpine\n",
     "skopeo inspect --format \"Name: {{.Name}} Digest: {{.Digest}}\" docker://registry.access.redhat.com/ubi8\n",
-    "skopeo inspect --override-os linux --override-arch amd64 docker://docker.io/library/alpine",
+    "skopeo inspect --override-os linux --override-arch amd64 docker://docker.io/library/alpine\n",
+    "\n",
+    "# Private registry: user1/pass1 inline, or as separate flags\n",
+    "skopeo inspect --creds user1:pass1 docker://registry.example.com/team/app1:1.0\n",
+    "skopeo inspect --username user1 --password pass1 docker://registry.example.com/team/app1:1.0\n",
+    "\n",
+    "# Get the digest of a tag (e.g. to pin a deployment to an immutable reference)\n",
+    "skopeo inspect --no-tags --format \"{{.Digest}}\" docker://registry.example.com/team/app1:1.0\n",
+    "\n",
+    "# Raw manifest (shows whether the tag is a multi-arch list), raw config blob\n",
+    "skopeo inspect --raw docker://registry.example.com/team/app1:1.0\n",
+    "skopeo inspect --config --raw docker://registry.example.com/team/app1:1.0\n",
+    "\n",
+    "# Inspect image files without loading them anywhere\n",
+    "skopeo inspect docker-archive:app1-1.0.tar\n",
+    "skopeo inspect oci-archive:app1-1.0.oci.tar:1.0",
 );
 
-const DELETE_EXAMPLE: &str = "skopeo delete docker://registry.example.com/example/pause:latest";
-const LIST_TAGS_EXAMPLE: &str = "skopeo list-tags docker://docker.io/fedora";
-const LOGIN_EXAMPLE: &str = "skopeo login quay.io";
-const LOGOUT_EXAMPLE: &str = "skopeo logout quay.io";
-const SYNC_EXAMPLE: &str =
-    "skopeo sync --src docker --dest dir --scoped registry.example.com/busybox /media/usb";
-const MANIFEST_DIGEST_EXAMPLE: &str = "skopeo manifest-digest manifest.json";
+const DELETE_EXAMPLE: &str = concat!(
+    "skopeo delete docker://registry.example.com/example/pause:latest\n",
+    "\n",
+    "# Delete by digest (the registry must allow deletes; run garbage collection afterwards)\n",
+    "skopeo delete docker://registry.example.com/team/app1@sha256:<digest>\n",
+    "\n",
+    "# With an account that has delete permission (user1/pass1)\n",
+    "skopeo delete --creds user1:pass1 docker://registry.example.com/team/app1:1.0-rc1",
+);
+const LIST_TAGS_EXAMPLE: &str = concat!(
+    "skopeo list-tags docker://docker.io/fedora\n",
+    "\n",
+    "# Tags of a private repository, and the images stored in an archive file\n",
+    "skopeo list-tags --creds user1:pass1 docker://registry.example.com/team/app1\n",
+    "skopeo list-tags docker-archive:app1-1.0.tar",
+);
+const LOGIN_EXAMPLE: &str = concat!(
+    "skopeo login quay.io\n",
+    "\n",
+    "# Non-interactive login for CI (the password/token is read from stdin)\n",
+    "echo \"$REGISTRY_TOKEN\" | skopeo login --username ci-bot --password-stdin registry.example.com\n",
+    "\n",
+    "# Store the credentials in a specific file, e.g. one per pipeline\n",
+    "skopeo login --authfile ./auth.json --username ci-bot --password-stdin registry.example.com",
+);
+const LOGOUT_EXAMPLE: &str = concat!(
+    "skopeo logout quay.io\n",
+    "\n",
+    "# Remove every stored credential\n",
+    "skopeo logout --all",
+);
+const SYNC_EXAMPLE: &str = concat!(
+    "skopeo sync --src docker --dest dir --scoped registry.example.com/busybox /media/usb\n",
+    "\n",
+    "# Mirror all tags of a repository (result: mirror.example.com/team/app1:<tag>)\n",
+    "skopeo sync --src docker --dest docker registry.example.com/team/app1 mirror.example.com/team\n",
+    "\n",
+    "# Same, between two private registries: user1/pass1 for the source, user2/pass2 for the destination\n",
+    "skopeo sync --src docker --dest docker --src-creds user1:pass1 --dest-creds user2:pass2 \\\n",
+    "    registry.example.com/team/app1 mirror.example.com/team\n",
+    "\n",
+    "# Air-gapped transfer: export to a disk, carry it over, import into the internal registry\n",
+    "skopeo sync --src docker --dest dir --scoped registry.example.com/team/app1:1.0 /mnt/usb\n",
+    "skopeo sync --src dir --dest docker /mnt/usb registry.internal/team\n",
+    "\n",
+    "# Many images from a YAML file; preview first, then run without stopping on errors\n",
+    "#   registry.example.com:\n",
+    "#     credentials:           # source login for this registry (user1/pass1)\n",
+    "#       username: user1\n",
+    "#       password: pass1\n",
+    "#     images:\n",
+    "#       team/app1: [\"1.0\", \"1.1\"]\n",
+    "#     images-by-tag-regex:\n",
+    "#       team/app2: ^v1\\.[0-9]+$\n",
+    "#     images-by-semver:\n",
+    "#       team/app3: \">= 2.0.0\"\n",
+    "skopeo sync --src yaml --dest docker --dry-run sync.yaml mirror.example.com\n",
+    "skopeo sync --src yaml --dest docker --keep-going --digestfile synced.txt --dest-creds user2:pass2 sync.yaml mirror.example.com",
+);
+const MANIFEST_DIGEST_EXAMPLE: &str = concat!(
+    "skopeo manifest-digest manifest.json\n",
+    "\n",
+    "# Digest of a saved manifest, as the registry computes it\n",
+    "skopeo inspect --raw docker://registry.example.com/team/app1:1.0 > manifest.json\n",
+    "skopeo manifest-digest manifest.json",
+);
 const GENERATE_SIGSTORE_KEY_EXAMPLE: &str = "skopeo generate-sigstore-key --output-prefix my-key";
 
 // ---------------------------------------------------------------------------
@@ -315,12 +465,10 @@ fn adjust_usage(cmd: &mut Command) {
 pub fn build_app() -> Command {
     let mut root = command("skopeo", "skopeo", "");
     root.long = ROOT_LONG.to_string();
+    root.example = ROOT_EXAMPLE.to_string();
     root.runnable = true; // RunE: requireSubcommand
 
     // ---- persistent flags -----------------------------------------------
-    let persistent = root.persistent.clone();
-    let _ = persistent;
-
     let mut p = FlagSet::new();
     p.add(bool_flag("debug", None, "enable debug output"));
     p.add(string_flag("tls-details", None, "path to a containers-tls-details.yaml(5) file"));
@@ -751,22 +899,7 @@ const POWERSHELL_LONG: &str = concat!(
 // Command location + help rendering context
 // ---------------------------------------------------------------------------
 
-/// Context for rendering a command's help.
-pub struct Ctx<'a> {
-    pub cmd: &'a Command,
-    pub parent_path: String,
-    pub has_parent: bool,
-    pub parents_persistent: Vec<Flag>,
-    pub name_padding: usize,
-}
-
-impl<'a> Ctx<'a> {
-    pub fn cmd_path(&self) -> String {
-        self.cmd.command_path(&self.parent_path)
-    }
-}
-
-/// Find a command by path (`skopeo a b` â†’ `["a","b"]`).
+/// Find a command by path (`skopeo a b` -> `["a","b"]`).
 pub fn find_command<'a>(root: &'a Command, path: &[String]) -> Option<&'a Command> {
     let mut cur = root;
     for seg in path {
@@ -775,31 +908,11 @@ pub fn find_command<'a>(root: &'a Command, path: &[String]) -> Option<&'a Comman
     Some(cur)
 }
 
-/// Render help for a command found by `find_command`, with its parent context.
-pub fn render_help_for(root: &Command, path: &[String]) -> String {
-    let (parent_path, parents_persistent, name_padding) = context_for(root, path);
-    let cmd = find_command(root, path).unwrap_or(root);
-    cobra::render_help(cmd, &parent_path, &parents_persistent, name_padding)
-}
-
-/// Render usage for a command found by `find_command`.
-pub fn render_usage_for(root: &Command, path: &[String]) -> String {
-    let (parent_path, parents_persistent, name_padding) = context_for(root, path);
-    let cmd = find_command(root, path).unwrap_or(root);
-    cobra::usage_string(cmd, &parent_path, &parents_persistent, name_padding)
-}
-
-fn context_for(root: &Command, path: &[String]) -> (String, Vec<Flag>, usize) {
-    let (pp, np, inherited) = compute_ctx(root, path);
-    (pp, inherited, np)
-}
-
-fn compute_ctx(root: &Command, path: &[String]) -> (String, usize, Vec<Flag>) {
+fn compute_ctx(root: &Command, path: &[String]) -> (String, Vec<Flag>) {
     let mut cur = root;
     // inherited persistent flags from ancestors of `cur`
     let mut inherited: Vec<Flag> = Vec::new();
     // `cur` starts at root; root persistent is inherited by children but not by root itself.
-    let mut name_padding = root.name_padding();
     let mut parent_path = String::new();
 
     for seg in path {
@@ -813,7 +926,6 @@ fn compute_ctx(root: &Command, path: &[String]) -> (String, usize, Vec<Flag>) {
                     }
                 }
                 parent_path = cur_path;
-                name_padding = cur.name_padding();
                 cur = c;
             }
             None => break,
@@ -822,7 +934,7 @@ fn compute_ctx(root: &Command, path: &[String]) -> (String, usize, Vec<Flag>) {
 
     inherited.sort_by(|a, b| a.name.cmp(&b.name));
     inherited.dedup_by(|a, b| a.name == b.name);
-    (parent_path, name_padding, inherited)
+    (parent_path, inherited)
 }
 
 // ---------------------------------------------------------------------------
@@ -847,15 +959,12 @@ pub struct GlobalOptions {
 }
 
 impl GlobalOptions {
+    /// Parse the root flags, with the side effects of `globalOptions.before`
+    /// in upstream order: `--debug`, the deprecated `--tls-verify` warning,
+    /// then the `--insecure-policy`/`--require-signed` check.
     pub fn from_flags(m: &FlagSet) -> Result<Self> {
-        if flag_bool(m, "insecure-policy") && flag_bool(m, "require-signed") {
-            bail!("--insecure-policy and --require-signed are mutually exclusive");
-        }
-        // `command-timeout`: `time.Duration`, parsed by pflag; 0 => no timeout.
-        let timeout = match m.lookup("command-timeout").map(|f| f.duration_value()).unwrap_or(0) {
-            0 => None,
-            nanos => Some(Duration::from_nanos(nanos.max(0) as u64)),
-        };
+        let debug = flag_bool(m, "debug");
+        util::set_debug_logging(debug);
         // root `--tls-verify` (OptionalBool, hidden)
         let deprecated_tls_verify = m.lookup("tls-verify").and_then(|f| f.optional_bool());
         if deprecated_tls_verify.is_some() {
@@ -865,8 +974,16 @@ impl GlobalOptions {
                 &[],
             );
         }
+        if flag_bool(m, "insecure-policy") && flag_bool(m, "require-signed") {
+            bail!("--insecure-policy and --require-signed are mutually exclusive");
+        }
+        // `command-timeout`: `time.Duration`, parsed by pflag; 0 => no timeout.
+        let timeout = match m.lookup("command-timeout").map(|f| f.duration_value()).unwrap_or(0) {
+            0 => None,
+            nanos => Some(Duration::from_nanos(nanos.max(0) as u64)),
+        };
         Ok(GlobalOptions {
-            debug: flag_bool(m, "debug"),
+            debug,
             override_arch: non_empty(m, "override-arch"),
             override_os: non_empty(m, "override-os"),
             override_variant: non_empty(m, "override-variant"),
@@ -1000,23 +1117,18 @@ pub fn image_options_from(
     opts.auth.no_creds = no_creds;
     opts.cert_dir = non_empty(m, &id("cert-dir")).map(std::path::PathBuf::from);
 
-    // TLS verify: prefixed optional bool, then root deprecated, then command-level deprecated.
-    let tls_verify = m.lookup(&id("tls-verify")).and_then(|f| f.optional_bool()).or(global.deprecated_tls_verify);
-    let tls_verify = match (tls_verify, deprecated) {
-        (Some(v), _) => Some(v),
-        (None, Some(name)) => match m.lookup(name).and_then(|f| f.optional_bool()) {
-            Some(value) => {
-                let instead = match prefix {
-                    "src-" | "dest-" => "--src-tls-verify, --dest-tls-verify".to_string(),
-                    _ => "--tls-verify".to_string(),
-                };
-                util::slog_line("WARN", &format!("'{name}' is deprecated, instead use: {instead}"), &[]);
-                Some(value)
-            }
-            None => None,
-        },
-        (None, None) => None,
-    };
+    // TLS verify (`imageOptions.newSystemContext`): the root `--tls-verify`
+    // is the base, the command-level deprecated `--tls-verify` overrides it,
+    // and the prefixed `--{src,dest}-tls-verify` overrides both. The
+    // deprecation warning is emitted once per command by
+    // [`warn_deprecated_tls_verify`].
+    let mut tls_verify = global.deprecated_tls_verify;
+    if let Some(value) = deprecated.and_then(|name| m.lookup(name)).and_then(|f| f.optional_bool()) {
+        tls_verify = Some(value);
+    }
+    if let Some(value) = m.lookup(&id("tls-verify")).and_then(|f| f.optional_bool()) {
+        tls_verify = Some(value);
+    }
     opts.tls_verify = tls_verify;
 
     // Retry options are shared, only read for the unprefixed (single) image.
@@ -1028,6 +1140,18 @@ pub fn image_options_from(
     }
 
     Ok(opts)
+}
+
+/// `deprecatedTLSVerifyOption.warnIfUsed`: warn (once) when the
+/// command-level deprecated `--tls-verify` was given.
+pub fn warn_deprecated_tls_verify(m: &FlagSet, alternatives: &[&str]) {
+    if m.lookup("tls-verify").and_then(|f| f.optional_bool()).is_some() {
+        util::slog_line(
+            "WARN",
+            &format!("'--tls-verify' is deprecated, instead use: {}", alternatives.join(", ")),
+            &[],
+        );
+    }
 }
 
 /// `retryFlags` read for prefixed (copy/sync) commands.
@@ -1042,31 +1166,10 @@ pub fn retry_options(m: &FlagSet) -> (u32, Option<Duration>) {
 // cobra execute flow
 // ---------------------------------------------------------------------------
 
-/// The command-name tokens that are subcommands in `argv`, plus splitting.
-fn is_flag_arg(arg: &str) -> bool {
-    arg.starts_with('-') && arg.len() > 1
-}
-
-/// Build a scanning flagset for `cmd` (no auto `-h`, matching cobra during `Traverse`).
-fn scan_flagset(cmd: &Command, parents_persistent: &[Flag]) -> FlagSet {
-    cmd.merged_flags(parents_persistent)
-}
-
-fn has_no_opt_def_val(name: &str, flags: &FlagSet) -> bool {
-    flags.lookup(name).and_then(|f| f.kind.no_opt_def_val()).map(|d| !d.is_empty()).unwrap_or(false)
-}
-
-fn short_has_no_opt_def_val(name: &str, flags: &FlagSet) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let c = name.chars().next().unwrap();
-    flags.shorthand_lookup(c).and_then(|f| f.kind.no_opt_def_val()).map(|d| !d.is_empty()).unwrap_or(false)
-}
-
 /// cobra `Traverse`, scanning version. Returns found command, remaining args for it,
 /// `root_pre` (flags before the first subcommand, at root level).
-fn traverse_scan<'a>( cmd: &'a Command,
+fn traverse_scan<'a>(
+    cmd: &'a Command,
     args: &'a [String],
     parents_persistent: &[Flag],
     root_pre: &mut Vec<String>,
@@ -1075,7 +1178,8 @@ fn traverse_scan<'a>( cmd: &'a Command,
 ) -> (&'a Command, Vec<String>) {
     let mut flags: Vec<String> = Vec::new();
     let mut in_flag = false;
-    let scan_set = scan_flagset(cmd, parents_persistent);
+    // Scanning flagset: no auto `-h`, matching cobra during `Traverse`.
+    let scan_set = cmd.merged_flags(parents_persistent);
 
     let mut i = 0;
     while i < args.len() {
@@ -1083,12 +1187,12 @@ fn traverse_scan<'a>( cmd: &'a Command,
 
         if arg.starts_with("--") && !arg.contains('=') {
             let name = &arg[2..];
-            in_flag = !has_no_opt_def_val(name, &scan_set);
+            in_flag = !cobra::has_no_opt_def_val(name, &scan_set);
             flags.push(arg.clone());
             i += 1;
             continue;
         }
-        if arg.starts_with('-') && !arg.contains('=') && arg.len() == 2 && !short_has_no_opt_def_val(&arg[1..], &scan_set) {
+        if arg.starts_with('-') && !arg.contains('=') && arg.len() == 2 && !cobra::short_has_no_opt_def_val(&arg[1..], &scan_set) {
             in_flag = true;
             flags.push(arg.clone());
             i += 1;
@@ -1100,7 +1204,7 @@ fn traverse_scan<'a>( cmd: &'a Command,
             i += 1;
             continue;
         }
-        if is_flag_arg(arg) {
+        if cobra::is_flag_arg(arg) {
             flags.push(arg.clone());
             i += 1;
             continue;
@@ -1166,7 +1270,6 @@ pub fn run_cli(root: &Command, argv: &[String], version: &str) -> i32 {
 
     let parents_persistent = collect_parents_persistent(root, &path);
     let parents_persistent_names: Vec<String> = parents_persistent.iter().map(|f| f.name.clone()).collect();
-    let has_parent = !path.is_empty();
     let help_name = if cmd.name().is_empty() { "this command".to_string() } else { cmd.name() };
     let mut cmd_set = merged_with_help(cmd, &parents_persistent, &help_name);
 
@@ -1178,7 +1281,7 @@ pub fn run_cli(root: &Command, argv: &[String], version: &str) -> i32 {
     let _root_pos = match root_parse.parse(&root_pre) {
         Ok(p) => p,
         Err(e) => {
-            return report_error(root, &path, e);
+            return report_error(e);
         }
     };
 
@@ -1200,7 +1303,7 @@ pub fn run_cli(root: &Command, argv: &[String], version: &str) -> i32 {
     // Now parse child args.
     let args = match cmd_set.parse(&child_args) {
         Ok(p) => p,
-        Err(e) => return report_error(root, &path, e),
+        Err(e) => return report_error(e),
     };
 
     // `execute` help check
@@ -1229,8 +1332,8 @@ pub fn run_cli(root: &Command, argv: &[String], version: &str) -> i32 {
     }
 
     // ValidateArgs
-    if let Err(e) = cobra::validate_args(cmd, &args, has_parent) {
-        return report_error(root, &path, e);
+    if let Err(e) = cobra::validate_args(cmd, &args) {
+        return report_error(e);
     }
 
     // Build global view: root parsed (local + persistent) + persistent set on child.
@@ -1246,7 +1349,7 @@ pub fn run_cli(root: &Command, argv: &[String], version: &str) -> i32 {
 
     let global = match GlobalOptions::from_flags(&global_view) {
         Ok(g) => g,
-        Err(e) => return report_error(root, &path, e.to_string()),
+        Err(e) => return report_error(e.to_string()),
     };
 
     // layers emits DEPRECATED before anything else.
@@ -1291,7 +1394,6 @@ fn inv_command_is_help(cmd: &Command) -> bool {
 
 fn run_help_command(root: &Command, args: &[String]) -> i32 {
     // cobra `InitDefaultHelpCmd.Run`.
-    let (parent_path, name_padding, inherited) = compute_ctx(root, args);
     // Find the target command (cobra `c.Root().Find(args)`).
     let found_path = resolve_help_target(root, args);
     match found_path {
@@ -1315,11 +1417,7 @@ fn run_help_command(root: &Command, args: &[String]) -> i32 {
             quoted.push(']');
             eprintln!("Unknown help topic {quoted}");
             // root usage (no Long)
-            let root_path = root.name();
-            let out = cobra::usage_string(root, "", &[], root.name_padding());
-            eprint!("{out}");
-            let _ = root_path;
-            let _ = (parent_path, name_padding, inherited);
+            eprint!("{}", cobra::usage_string(root, "", &[]));
             0
         }
     }
@@ -1383,7 +1481,7 @@ fn collect_parents_persistent(root: &Command, path: &[String]) -> Vec<Flag> {
 }
 
 fn render_help_path(root: &Command, path: &[String]) -> String {
-    let (parent_path, name_padding, inherited) = compute_ctx(root, path);
+    let (parent_path, inherited) = compute_ctx(root, path);
     let base = find_command(root, path).unwrap_or(root);
     let mut cmd = base.clone();
     if cmd.local.lookup(HELP_FLAG).is_none() {
@@ -1392,13 +1490,11 @@ fn render_help_path(root: &Command, path: &[String]) -> String {
         f.shorthand = Some('h');
         cmd.local.add(f);
     }
-    cobra::render_help(&cmd, &parent_path, &inherited, name_padding)
+    cobra::render_help(&cmd, &parent_path, &inherited)
 }
 
-fn report_error(root: &Command, _path: &[String], message: String) -> i32 {
-    // SilenceUsage + SilenceErrors on root; main-style `Error:` + exit 1.
-    // For unknown-command at root, cobra still goes through `requireSubcommand`.
-    let _ = root;
+/// Root has `SilenceUsage` + `SilenceErrors`: `main` prints `Error: ...`, exit 1.
+fn report_error(message: String) -> i32 {
     eprintln!("Error: {message}");
     1
 }

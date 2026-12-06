@@ -15,7 +15,6 @@ pub mod sync;
 
 use anyhow::Result;
 
-
 use crate::cli::Invocation;
 
 /// Mirrors Go's `errorShouldDisplayUsage`: the subcommand's help is printed to
@@ -36,7 +35,6 @@ pub fn usage_error(message: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(UsageError(message.into()))
 }
 
-
 /// Run a subcommand. Returns the process exit code.
 pub fn dispatch(inv: &Invocation) -> Result<i32> {
     let m = &inv.flags;
@@ -56,15 +54,14 @@ pub fn dispatch(inv: &Invocation) -> Result<i32> {
         "untrusted-signature-dump-without-verification" => signing::untrusted_dump(m, args).map(|_| 0),
         "generate-sigstore-key" => generate_sigstore_key::run(m, args),
         "layers" => layers::run(m, args, global).map(|_| 0),
-        
-        "bash" | "zsh" | "fish" | "powershell" if inv.path.first().map(|s| s.as_str()) == Some("completion") => completions::run(inv).map(|_| 0),
-
-        "help" => Ok(0),
-        // help / completion are handled by the CLI layer; root requireSubcommand too.
-        other => {
-            // requireSubcommand for root with leftover args, etc.
-            anyhow::bail!("unrecognized command `{other}`")
+        "bash" | "zsh" | "fish" | "powershell"
+            if inv.path.first().map(String::as_str) == Some("completion") =>
+        {
+            completions::run(inv).map(|_| 0)
         }
+        // `help`, `completion` and the root's `requireSubcommand` are handled
+        // by `cli::run_cli` before dispatch; every runnable leaf is listed above.
+        other => unreachable!("no handler for runnable command {other:?}"),
     }
 }
 

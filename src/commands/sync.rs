@@ -56,10 +56,10 @@ struct RegistrySyncConfig {
 }
 
 pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
-
     if args.len() != 2 {
         return Err(super::usage_error("exactly two arguments expected"));
     }
+    cli::warn_deprecated_tls_verify(m, &["--src-tls-verify", "--dest-tls-verify"]);
     let (source_arg, destination_arg) = (&args[0], &args[1]);
 
     let source_transport = m.string_opt("src").unwrap_or("");
@@ -123,8 +123,8 @@ pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
     // Discover the images to copy, grouped by source repository.
     let groups: Vec<RepoGroup> = match source_transport {
         "docker" => vec![discover_docker(source_arg, &src_opts)?],
-        "dir" => vec![discover_dir(Path::new(source_arg))],
-        "yaml" => discover_yaml(Path::new(source_arg), global, &src_opts),
+        "dir" => vec![discover_dir(Path::new(source_arg))?],
+        "yaml" => discover_yaml(Path::new(source_arg), global, &src_opts)?,
         _ => unreachable!(),
     };
     let sources = groups.len();
@@ -169,18 +169,7 @@ pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
                 dest_suffix,
                 append_suffix
             );
-            util::slog_line(
-                "DEBUG",
-                "Destination resolved",
-                &[
-                    ("transport", dest_transport.to_string()),
-                    ("destination", destination_string.clone()),
-                ],
-            );
-            let destination_ref = match dest_transport {
-                "docker" => ImageReference::Docker(DockerReference::parse(&destination_string)?),
-                _ => ImageReference::Dir(PathBuf::from(&destination_string)),
-            };
+            let destination_ref = destination_reference(&destination_string, dest_transport)?;
 
             let from = plan.source_name.clone();
             let to = destination_ref.to_string();
@@ -198,16 +187,6 @@ pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
                 &format!("Copying image ref {}/{}", index + 1, total),
                 &[("from", from.clone()), ("to", to.clone())],
             );
-
-            // Go refuses to write into any pre-existing per-image directory.
-            if let ImageReference::Dir(dest_path) = &destination_ref {
-                if dest_path.exists() {
-                    bail!(
-                        "refusing to overwrite destination directory {:?}",
-                        dest_path.display().to_string()
-                    );
-                }
-            }
 
             let mut copy_opts = CopyOptions::new(
                 plan.src_opts.clone().unwrap_or_else(|| src_opts.clone()),
@@ -388,13 +367,64 @@ fn discover_docker(source_arg: &str, opts: &ImageOptions) -> Result<RepoGroup> {
     Ok(RepoGroup { plans })
 }
 
-fn discover_dir(base: &Path) -> RepoGroup {
-    let mut plans = Vec::new();
-    collect_dir_images(base, base, &mut plans);
-    RepoGroup { plans }
+/// `destinationReference`: resolve the per-image destination. For `dir:`
+/// this refuses to overwrite an existing directory and creates it (also in
+/// `--dry-run` mode, like upstream).
+fn destination_reference(destination: &str, transport: &str) -> Result<ImageReference> {
+    let reference = match transport {
+        "docker" => {
+            let mut reference = DockerReference::parse(destination).with_context(|| {
+                format!(
+                    "obtaining a valid image reference for transport {:?} and reference {:?}",
+                    "docker", destination
+                )
+            })?;
+            // `docker.ParseReference` applies `reference.TagNameOnly`.
+            if reference.tag.is_none() && reference.digest.is_none() {
+                reference = reference.with_tag("latest");
+            }
+            ImageReference::Docker(reference)
+        }
+        "dir" => {
+            match std::fs::metadata(destination) {
+                Ok(_) => bail!("refusing to overwrite destination directory {destination:?}"),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(err).context("using destination directory");
+                }
+            }
+            std::fs::create_dir_all(destination)
+                .with_context(|| format!("creating directory for image {destination}"))?;
+            ImageReference::Dir(PathBuf::from(destination))
+        }
+        other => bail!("{other:?} is not a valid destination transport"),
+    };
+    util::slog_line(
+        "DEBUG",
+        "Destination resolved",
+        &[
+            ("transport", transport.to_string()),
+            ("destination", destination.to_string()),
+        ],
+    );
+    Ok(reference)
 }
 
-fn collect_dir_images(root: &Path, current: &Path, plans: &mut Vec<Planned>) {
+/// `imagesToCopy` for the `dir` transport.
+fn discover_dir(base: &Path) -> Result<RepoGroup> {
+    std::fs::metadata(base).context("invalid source directory specified")?;
+    let mut plans = Vec::new();
+    collect_dir_images(base, base, &mut plans)
+        .with_context(|| format!("walking the path {:?}", base.display().to_string()))?;
+    if plans.is_empty() {
+        bail!("no images to sync found in {:?}", base.display().to_string());
+    }
+    Ok(RepoGroup { plans })
+}
+
+/// `imagesToCopyFromDir`: every directory holding a `manifest.json` file is
+/// an image; its subdirectories are not searched further.
+fn collect_dir_images(root: &Path, current: &Path, plans: &mut Vec<Planned>) -> Result<()> {
     if current.join("manifest.json").is_file() {
         let relative = current
             .strip_prefix(root)
@@ -419,36 +449,29 @@ fn collect_dir_images(root: &Path, current: &Path, plans: &mut Vec<Planned>) {
             },
             src_opts: None,
         });
-        return;
+        return Ok(());
     }
-    let Ok(entries) = std::fs::read_dir(current) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.flatten().collect();
+    if !current.is_dir() {
+        return Ok(());
+    }
+    let mut entries = std::fs::read_dir(current)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_dir_images(root, &path, plans);
+        if entry.file_type()?.is_dir() {
+            collect_dir_images(root, &entry.path(), plans)?;
         }
     }
+    Ok(())
 }
 
-fn discover_yaml(path: &Path, global: &GlobalOptions, cli_src_opts: &ImageOptions) -> Vec<RepoGroup> {
-    let data = match std::fs::read_to_string(path) {
-        Ok(data) => data,
-        Err(err) => {
-            util::slog_line("ERROR", &format!("reading {}: {err}", path.display()), &[]);
-            return Vec::new();
-        }
-    };
-    let config: BTreeMap<String, RegistrySyncConfig> = match serde_yaml::from_str(&data) {
-        Ok(config) => config,
-        Err(err) => {
-            util::slog_line("ERROR", &format!("parsing {}: {err}", path.display()), &[]);
-            return Vec::new();
-        }
-    };
+/// `imagesToCopy` for the `yaml` transport. An unreadable or invalid
+/// configuration file fails the whole sync (`newSourceConfig`).
+fn discover_yaml(path: &Path, global: &GlobalOptions, cli_src_opts: &ImageOptions) -> Result<Vec<RepoGroup>> {
+    let data = std::fs::read_to_string(path)
+        .with_context(|| format!("open {}", path.display()))?;
+    let config: BTreeMap<String, RegistrySyncConfig> = serde_yaml::from_str::<Option<_>>(&data)
+        .with_context(|| format!("unmarshaling {:?}", path.display().to_string()))?
+        .unwrap_or_default();
 
     let mut groups = Vec::new();
     for (registry, cfg) in config {
@@ -468,9 +491,9 @@ fn discover_yaml(path: &Path, global: &GlobalOptions, cli_src_opts: &ImageOption
         if let Some(verify) = cfg.tls_verify {
             src_opts.tls_verify = Some(verify);
         }
-        if let Some(cert_dir) = &cfg.cert_dir {
-            src_opts.cert_dir = Some(PathBuf::from(cert_dir));
-        }
+        // Go sets `DockerCertPath = cfg.CertDir` unconditionally, so an
+        // absent cert-dir clears the CLI value for this registry.
+        src_opts.cert_dir = cfg.cert_dir.as_ref().filter(|d| !d.is_empty()).map(PathBuf::from);
 
         let (registry_host, repository_prefix) = match parse_registry_host(&registry) {
             Ok(parsed) => parsed,
@@ -638,7 +661,7 @@ fn discover_yaml(path: &Path, global: &GlobalOptions, cli_src_opts: &ImageOption
             );
         }
     }
-    groups
+    Ok(groups)
 }
 
 /// Split a yaml registry key (`registry.example.com[/namespace]`) into host

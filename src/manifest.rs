@@ -230,12 +230,39 @@ impl ManifestBytes {
             || (self.media_type.is_empty() && has_manifests_field(&self.bytes))
     }
 
+    /// `Schema2ListFromManifest` / `OCI1IndexFromManifest`, including the
+    /// `ValidateUnambiguousManifestFormat` check.
     pub fn parse_index(&self) -> Result<Index> {
-        serde_json::from_slice(&self.bytes).context("parsing manifest list")
+        let index: Index = serde_json::from_slice(&self.bytes).context("parsing manifest list")?;
+        let expected = if self.media_type == MEDIA_TYPE_DOCKER_INDEX {
+            MEDIA_TYPE_DOCKER_INDEX
+        } else {
+            MEDIA_TYPE_OCI_INDEX
+        };
+        crate::manifest_format::validate_unambiguous_manifest_format(
+            &self.bytes,
+            expected,
+            crate::manifest_format::ALLOWED_MANIFESTS,
+        )?;
+        Ok(index)
     }
 
+    /// `Schema2FromManifest` / `OCI1FromManifest`, including the
+    /// `ValidateUnambiguousManifestFormat` check.
     pub fn parse_manifest(&self) -> Result<Manifest> {
-        serde_json::from_slice(&self.bytes).context("parsing image manifest")
+        let manifest: Manifest =
+            serde_json::from_slice(&self.bytes).context("parsing image manifest")?;
+        let expected = if self.media_type == MEDIA_TYPE_DOCKER_MANIFEST {
+            MEDIA_TYPE_DOCKER_MANIFEST
+        } else {
+            MEDIA_TYPE_OCI_MANIFEST
+        };
+        crate::manifest_format::validate_unambiguous_manifest_format(
+            &self.bytes,
+            expected,
+            crate::manifest_format::ALLOWED_CONFIG | crate::manifest_format::ALLOWED_LAYERS,
+        )?;
+        Ok(manifest)
     }
 
     pub fn is_schema1(&self) -> bool {
@@ -340,23 +367,6 @@ pub fn select_platform(index: &Index, wanted: &Platform) -> Result<Descriptor> {
             )
         }
     }
-}
-
-/// Keep only index entries matching one of `platforms`. Used by
-/// `--multi-arch linux/amd64,linux/arm64`.
-pub fn filter_index(index: &Index, platforms: &[Platform]) -> Result<Index> {
-    let mut filtered = index.clone();
-    filtered.manifests.retain(|descriptor| {
-        descriptor
-            .platform
-            .as_ref()
-            .map(|p| platforms.iter().any(|w| p.score_against(w).is_some()))
-            .unwrap_or(false)
-    });
-    if filtered.manifests.is_empty() {
-        bail!("no images in the manifest list matched the requested platforms");
-    }
-    Ok(filtered)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

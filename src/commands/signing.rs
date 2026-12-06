@@ -62,7 +62,7 @@ pub fn standalone_sign(m: &FlagSet, args: &[String]) -> Result<i32> {
     let payload = signature_payload(
         &digest,
         docker_reference,
-        Some(&format!("atomic {}", crate::VERSION)),
+        Some(&format!("atomic {}", crate::CONTAINERS_IMAGE_VERSION)),
         Some(unix_now()),
     );
 

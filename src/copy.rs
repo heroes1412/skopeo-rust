@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::digest::{self, Digest};
 use crate::manifest::{
-    convert_manifest, filter_index, select_platform, Descriptor, ManifestBytes, ManifestFormat,
+    convert_manifest, select_platform, Descriptor, ManifestBytes, ManifestFormat,
     Platform,
 };
 use crate::options::ImageOptions;
@@ -98,6 +98,9 @@ pub struct CopyOptions {
     pub remove_signatures: bool,
     pub remove_list_signatures: bool,
     pub download_foreign_layers: bool,
+    /// `--strip-removed-platforms`: delete instances that are not copied from
+    /// the destination list instead of leaving a sparse list.
+    pub strip_removed_platforms: bool,
     pub digest_file: Option<std::path::PathBuf>,
     pub quiet: bool,
     pub additional_tags: Vec<DockerReference>,
@@ -126,6 +129,7 @@ impl CopyOptions {
             remove_signatures: false,
             remove_list_signatures: false,
             download_foreign_layers: false,
+            strip_removed_platforms: false,
             digest_file: None,
             quiet: false,
             additional_tags: Vec::new(),
@@ -236,32 +240,56 @@ pub fn copy_image(
     }
 
     let target_format = target_format(destination, opts.format);
-    let (written_digest, written_bytes) = if top.is_index() {
-        let selection = effective_selection(opts);
-        if !dest.supports_multi_arch() && selection != MultiArch::System {
-            bail!(
-                "copying multiple images: destination transport {:?} does not support copying multiple images as a group",
-                destination.transport()
-            );
-        }
-        progress.status("Getting image list signatures");
-        let ctx = CopyContext {
-            format: target_format,
-            transform,
-            opts,
-            progress: &progress,
-        };
-        copy_index(&mut *src, &mut *dest, &top, &selection, &ctx)?
-    } else {
+    let ctx = CopyContext {
+        format: target_format,
+        transform,
+        opts,
+        progress: &progress,
+        dest_is_digested: destination.docker().map(|r| r.digest.is_some()).unwrap_or(false),
+    };
+    let (written_digest, written_bytes) = if !top.is_index() {
         progress.status("Getting image source signatures");
-        let ctx = CopyContext {
-            format: target_format,
-            transform,
-            opts,
-            progress: &progress,
-        };
         let instance = copy_single(&mut *src, &mut *dest, &top, None, &ctx)?;
         (instance.digest, instance.bytes)
+    } else {
+        let selection = effective_selection(opts);
+        if selection == MultiArch::System {
+            // A list, and we were not asked to copy multiple images: copy
+            // (only) the instance for the current (or overridden) platform.
+            let index = top.parse_index().context("parsing manifest list")?;
+            let wanted = Platform {
+                architecture: opts.src.arch.clone(),
+                os: opts.src.os.clone(),
+                variant: opts.src.variant.clone(),
+                ..Default::default()
+            };
+            let chosen = select_platform(&index, &wanted)?;
+            if opts.src.debug {
+                util::slog_line(
+                    "DEBUG",
+                    &format!(
+                        "Source is a manifest list; copying (only) instance {} for current system",
+                        chosen.digest
+                    ),
+                    &[],
+                );
+            }
+            let instance_manifest = src
+                .manifest_for_digest(&chosen.digest)
+                .with_context(|| format!("reading instance manifest {}", chosen.digest))?;
+            progress.status("Getting image source signatures");
+            let instance = copy_single(&mut *src, &mut *dest, &instance_manifest, None, &ctx)?;
+            (instance.digest, instance.bytes)
+        } else {
+            if !dest.supports_multi_arch() {
+                bail!(
+                    "copying multiple images: destination transport {:?} does not support copying multiple images as a group",
+                    destination.transport()
+                );
+            }
+            progress.status("Getting image list signatures");
+            copy_index(&mut *src, &mut *dest, &top, &selection, &ctx)?
+        }
     };
 
     dest.commit().context("committing image destination")?;
@@ -281,6 +309,8 @@ struct CopyContext<'a> {
     transform: LayerTransform,
     opts: &'a CopyOptions,
     progress: &'a Progress,
+    /// The destination is a `docker://…@digest` reference.
+    dest_is_digested: bool,
 }
 
 struct WrittenInstance {
@@ -319,6 +349,42 @@ fn target_format(
     }
 }
 
+/// `determineSpecificImages` for `--multi-arch=<platform list>`: every
+/// instance whose OS and architecture match a filter exactly (instances
+/// without a platform match empty filter values); each filter must match.
+fn determine_specific_images(
+    index: &crate::manifest::Index,
+    platforms: &[Platform],
+) -> Result<std::collections::HashSet<String>> {
+    let mut specific = std::collections::HashSet::new();
+    for filter in platforms {
+        let mut matched = false;
+        for descriptor in &index.manifests {
+            let (os, arch) = descriptor
+                .platform
+                .as_ref()
+                .map(|p| (p.os.as_str(), p.architecture.as_str()))
+                .unwrap_or(("", ""));
+            if os == filter.os && arch == filter.architecture {
+                specific.insert(descriptor.digest.clone());
+                matched = true;
+            }
+        }
+        if !matched {
+            bail!(
+                "no instances found for platform {}/{}",
+                filter.os,
+                filter.architecture
+            );
+        }
+    }
+    Ok(specific)
+}
+
+/// `copyMultipleImages`: copy all (`--all`, `--multi-arch=all`) or specific
+/// (`--multi-arch=index-only|<platforms>`) instances of a list, then write
+/// the updated list. Instances that are not copied stay referenced (a sparse
+/// list) unless `--strip-removed-platforms` asks to delete them.
 fn copy_index(
     src: &mut dyn ImageSource,
     dest: &mut dyn ImageDestination,
@@ -329,33 +395,72 @@ fn copy_index(
     let (format, opts, progress) = (ctx.format, ctx.opts, ctx.progress);
     let index = top.parse_index().context("parsing manifest list")?;
 
-    let descriptors: Vec<Descriptor> = match selection {
-        MultiArch::System => {
-            let wanted = Platform {
-                architecture: opts.src.arch.clone(),
-                os: opts.src.os.clone(),
-                variant: opts.src.variant.clone(),
-                ..Default::default()
-            };
-            vec![select_platform(&index, &wanted)?]
-        }
-        MultiArch::IndexOnly => Vec::new(),
-        MultiArch::All => index.manifests.clone(),
-        MultiArch::Platforms(platforms) => {
-            let filtered = filter_index(&index, platforms)?;
-            filtered.manifests
-        }
-    };
-
-    if *selection != MultiArch::IndexOnly {
-        progress.status(&format!(
-            "Copying {} images generated from {} images in list",
-            descriptors.len(),
-            index.manifests.len()
-        ));
+    // Compare `cannotModifyManifestListReason` in c/image: later checks win.
+    // (This port never copies list signatures, so the "would invalidate
+    // signatures" reason does not arise.)
+    let mut cannot_modify_reason = "";
+    if ctx.dest_is_digested {
+        cannot_modify_reason = "Destination specifies a digest";
     }
+    if opts.preserve_digests {
+        cannot_modify_reason = "Instructed to preserve digests";
+    }
+
+    // `prepareInstanceOps`.
+    let specific: Option<std::collections::HashSet<String>> = match selection {
+        MultiArch::All => None,
+        MultiArch::IndexOnly => Some(std::collections::HashSet::new()),
+        MultiArch::Platforms(platforms) => Some(
+            determine_specific_images(&index, platforms)
+                .context("preparing instances for copy")?,
+        ),
+        MultiArch::System => unreachable!("system selection copies a single instance"),
+    };
+    let mut to_copy: Vec<&Descriptor> = Vec::new();
+    let mut to_delete: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for (position, descriptor) in index.manifests.iter().enumerate() {
+        let selected = specific
+            .as_ref()
+            .map(|set| set.contains(&descriptor.digest))
+            .unwrap_or(true);
+        if selected {
+            to_copy.push(descriptor);
+            continue;
+        }
+        if opts.strip_removed_platforms {
+            if !cannot_modify_reason.is_empty() {
+                bail!(
+                    "preparing instances for copy: we should delete instance {} from manifest list, but we cannot: {}",
+                    descriptor.digest,
+                    cannot_modify_reason
+                );
+            }
+            if opts.src.debug {
+                util::slog_line(
+                    "DEBUG",
+                    &format!(
+                        "deleting instance {} from destination’s manifest ({}/{})",
+                        descriptor.digest,
+                        position + 1,
+                        index.manifests.len()
+                    ),
+                    &[],
+                );
+            }
+            to_delete.insert(position);
+        }
+    }
+    if !index.manifests.is_empty() && to_copy.is_empty() && to_delete.len() == index.manifests.len() {
+        bail!("preparing instances for copy: requested operation filtered out all platforms and would create an empty image");
+    }
+
+    progress.status(&format!(
+        "Copying {} images generated from {} images in list",
+        to_copy.len(),
+        index.manifests.len()
+    ));
     let mut written_children: Vec<WrittenInstance> = Vec::new();
-    for (position, descriptor) in descriptors.iter().enumerate() {
+    for (position, descriptor) in to_copy.iter().enumerate() {
         let child = src
             .manifest_for_digest(&descriptor.digest)
             .with_context(|| format!("reading instance manifest {}", descriptor.digest))?;
@@ -363,60 +468,44 @@ fn copy_index(
             "Copying image {} ({}/{})",
             descriptor.digest,
             position + 1,
-            descriptors.len()
+            to_copy.len()
         ));
         let written = copy_single(src, dest, &child, Some(&descriptor.digest), ctx)?;
         written_children.push(written);
     }
 
-    // Rebuild the index so that it points at the manifests we actually wrote
-    // (conversion changes their digests).
+    // Rebuild the list so that it points at the manifests we actually wrote
+    // (conversion changes their digests) and drops stripped instances.
     let mut index_value: Value = serde_json::from_slice(&top.bytes)?;
-    if !written_children.is_empty() {
-        let replacements: std::collections::HashMap<&str, &WrittenInstance> = written_children
-            .iter()
-            .map(|child| (child.original_digest.as_str(), child))
-            .collect();
-        if let Some(manifests) = index_value.get_mut("manifests").and_then(Value::as_array_mut) {
-            for descriptor in manifests.iter_mut() {
-                let Some(object) = descriptor.as_object_mut() else {
-                    continue;
-                };
-                let Some(old_digest) = object.get("digest").and_then(Value::as_str) else {
-                    continue;
-                };
-                if let Some(replacement) = replacements.get(old_digest) {
+    let replacements: std::collections::HashMap<&str, &WrittenInstance> = written_children
+        .iter()
+        .map(|child| (child.original_digest.as_str(), child))
+        .collect();
+    if let Some(manifests) = index_value.get_mut("manifests").and_then(Value::as_array_mut) {
+        let mut position = 0usize;
+        manifests.retain(|_| {
+            let keep = !to_delete.contains(&position);
+            position += 1;
+            keep
+        });
+        for descriptor in manifests.iter_mut() {
+            let Some(object) = descriptor.as_object_mut() else {
+                continue;
+            };
+            let Some(old_digest) = object.get("digest").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(replacement) = replacements.get(old_digest) {
+                object.insert("digest".to_string(), Value::String(replacement.digest.clone()));
+                object.insert("size".to_string(), Value::from(replacement.size));
+                if !replacement.media_type.is_empty() {
                     object.insert(
-                        "digest".to_string(),
-                        Value::String(replacement.digest.clone()),
+                        "mediaType".to_string(),
+                        Value::String(replacement.media_type.clone()),
                     );
-                    object.insert("size".to_string(), Value::from(replacement.size));
-                    if !replacement.media_type.is_empty() {
-                        object.insert(
-                            "mediaType".to_string(),
-                            Value::String(replacement.media_type.clone()),
-                        );
-                    }
                 }
             }
         }
-        if matches!(selection, MultiArch::Platforms(_)) {
-            let keep: std::collections::HashSet<&str> = written_children
-                .iter()
-                .map(|c| c.digest.as_str())
-                .collect();
-            if let Some(manifests) = index_value.get_mut("manifests").and_then(Value::as_array_mut) {
-                manifests.retain(|descriptor| {
-                    descriptor
-                        .get("digest")
-                        .and_then(Value::as_str)
-                        .map(|digest| keep.contains(digest))
-                        .unwrap_or(false)
-                });
-            }
-        }
-    } else if matches!(selection, MultiArch::System | MultiArch::IndexOnly) {
-        // Index-only copies keep the list untouched.
     }
 
     let index_bytes = serde_json::to_vec(&index_value)?;
@@ -759,28 +848,10 @@ impl Progress {
 
 }
 
-/// Compute the digest of a manifest file, matching `skopeo manifest-digest`
-/// (schema1 signatures are not part of the canonical digest).
+/// `manifest.Digest`: the digest `skopeo manifest-digest` and signing use.
+/// Signed schema1 manifests are digested over their verified JWS payload.
 pub fn manifest_digest_from_bytes(bytes: &[u8]) -> Result<String> {
-    let mut value: Value = serde_json::from_slice(bytes).context("parsing manifest")?;
-    let schema1 = value
-        .get("schemaVersion")
-        .and_then(Value::as_i64)
-        .map(|v| v == 1)
-        .unwrap_or(false)
-        || value
-            .get("mediaType")
-            .and_then(Value::as_str)
-            .map(|m| m.contains("docker.distribution.manifest.v1"))
-            .unwrap_or(false);
-    if schema1 {
-        if let Some(object) = value.as_object_mut() {
-            object.remove("signatures");
-        }
-        let canonical = serde_json::to_vec(&value)?;
-        return Ok(digest::digest_bytes(&canonical));
-    }
-    Ok(digest::digest_bytes(bytes))
+    crate::manifest_format::digest(bytes)
 }
 
 /// Convenience wrapper for the CLI: parse both images, then copy.

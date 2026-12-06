@@ -13,7 +13,6 @@ use crate::util;
 
 pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
     // Upstream validates the positional count before touching any flags.
-
     if args.len() != 1 {
         return Err(super::usage_error("exactly one argument expected"));
     }
@@ -45,19 +44,36 @@ pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
             .context("writing manifest to standard output");
     }
 
-    // Resolve the instance matching the (overridden) platform for config data.
-    let instance: ManifestBytes = if top.is_index() {
-        let index = top.parse_index()?;
-        let chosen = select_platform(&index, &opts.platform())?;
-        src.manifest_for_digest(&chosen.digest)?
-    } else {
-        top.clone()
+    // `image.FromUnparsedImage`: resolve the instance matching the
+    // (overridden) platform, and parse it.
+    let (instance, parsed) = (|| -> Result<(ManifestBytes, crate::manifest::Manifest)> {
+        let instance: ManifestBytes = if top.is_index() {
+            let index = top.parse_index()?;
+            let chosen = select_platform(&index, &opts.platform())?;
+            src.manifest_for_digest(&chosen.digest)?
+        } else {
+            top.clone()
+        };
+        let parsed = instance.parse_manifest()?;
+        Ok((instance, parsed))
+    })()
+    .context("parsing manifest for image")?;
+    let config_blob = (|| -> Result<(Vec<u8>, crate::manifest::ImageConfig)> {
+        let config_digest =
+            Digest::parse(&parsed.config.digest).context("invalid config digest in manifest")?;
+        let config_bytes = src.read_blob(&config_digest)?;
+        let image_config = crate::manifest::ImageConfig::parse(&config_bytes)?;
+        Ok((config_bytes, image_config))
+    })();
+    let (config_bytes, image_config) = match (config_blob, config, raw) {
+        (Ok(blob), _, _) => blob,
+        (Err(err), true, true) => return Err(err.context("reading configuration blob")),
+        (Err(err), true, false) => {
+            return Err(err.context("reading OCI-formatted configuration data"))
+        }
+        (Err(err), false, _) => return Err(err),
     };
-    let parsed = instance.parse_manifest()?;
-    let config_digest =
-        Digest::parse(&parsed.config.digest).context("invalid config digest in manifest")?;
-    let config_bytes = src.read_blob(&config_digest)?;
-    let image_config = crate::manifest::ImageConfig::parse(&config_bytes)?;
+    let config_digest = Digest::parse(&parsed.config.digest)?;
 
     if config {
         if raw {
@@ -70,20 +86,22 @@ pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
             .context("writing OCI-formatted configuration data to standard output");
     }
 
-    // Digest: explicit algorithm, else the config digest's algorithm.
+    // `manifestDigestFromManifest`: explicit algorithm, else the config
+    // digest's algorithm; computed with `manifest.DigestWithAlgorithm`.
     let algorithm = if !digest_algorithm.is_empty() {
-        // Validate availability the way Go's digest.Algorithm.Available does.
-        digest::digest_bytes_with(digest_algorithm, b"")?;
+        if digest::digest_bytes_with(digest_algorithm, b"").is_err() {
+            bail!("computing manifest digest: digest algorithm {digest_algorithm:?} is not available");
+        }
         digest_algorithm.to_string()
     } else {
-        config_digest.algorithm().to_string()
+        let alg = config_digest.algorithm().to_string();
+        if digest::digest_bytes_with(&alg, b"").is_err() {
+            bail!("computing manifest digest: config digest algorithm {alg:?} is not available");
+        }
+        alg
     };
-    let digest_value = format!(
-        "{}:{}",
-        algorithm,
-        digest::digest_bytes_with(&algorithm, &top.bytes)
-            .with_context(|| "computing manifest digest")?
-    );
+    let digest_value = crate::manifest_format::digest_with_algorithm(&top.bytes, &algorithm)
+        .context("computing manifest digest")?;
 
     // RepoTags: docker transport only, graceful on blocked tag listings;
     // raw tag names, like `docker.GetRepositoryTags`.
@@ -249,7 +267,13 @@ fn render_output(value: &serde_json::Value, format: &str) -> Result<String> {
     {
         return util::go_json_string(value);
     }
-    render_template(value, trimmed)
+    // c/common `report.NormalizeFormat`: `\t`/`\n` escapes typed by the user
+    // become real characters, and the output always ends with a newline.
+    let mut normalized = format.replace("\\t", "\t").replace("\\n", "\n");
+    if !normalized.ends_with('\n') {
+        normalized.push('\n');
+    }
+    render_template(value, &normalized)
 }
 
 fn render_template(value: &serde_json::Value, template: &str) -> Result<String> {
@@ -297,4 +321,3 @@ fn lookup_path<'a>(value: &'a serde_json::Value, path: &str) -> Result<&'a serde
     }
     Ok(current)
 }
-

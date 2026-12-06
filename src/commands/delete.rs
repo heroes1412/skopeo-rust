@@ -48,12 +48,13 @@ pub fn run(m: &FlagSet, args: &[String], global: &GlobalOptions) -> Result<()> {
                     docker_ref.familiar_name()
                 );
             }
-            return Err(err).context("reading manifest");
+            return Err(err).context(format!("deleting {}", docker_ref.familiar_name()));
         }
     };
-    let digest = response
-        .digest
-        .clone()
-        .unwrap_or_else(|| crate::digest::digest_bytes(&response.manifest.bytes));
+    // c/image `deleteImage` deletes by `manifest.Digest(body)`, not by the
+    // registry's Docker-Content-Digest header (so a signed schema1 body is
+    // verified against its JWS payload first).
+    let digest = crate::manifest_format::digest(&response.manifest.bytes)
+        .context("computing manifest digest")?;
     client.delete_manifest(&digest).context("deleting manifest")
 }

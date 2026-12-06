@@ -34,9 +34,6 @@ if not errorlevel 1 (
     popd
 )
 
-REM silence non-fatal warnings in output
-if not defined RUSTFLAGS (set "RUSTFLAGS=-Awarnings") else (set "RUSTFLAGS=%RUSTFLAGS% -Awarnings")
-
 where cargo >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] cargo not found in PATH. Install Rust: https://rustup.rs
