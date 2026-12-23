@@ -109,6 +109,24 @@ const ROOT_EXAMPLE: &str = concat!(
     "  skopeo copy --src-creds user1:pass1 --dest-creds user2:pass2 \\\n",
     "      docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
     "\n",
+    "  # Disable TLS verification for self-signed certificates or HTTP (--src-tls-verify / --dest-tls-verify / --dst-tls-verify)\n",
+    "  skopeo copy --src-tls-verify=false --dest-tls-verify=false \\\n",
+    "      docker://10.0.0.1:5000/team/app1:1.0 docker://10.0.0.2:5000/team/app1:1.0\n",
+    "  skopeo copy --src-tls-verify=false --dst-tls-verify=false \\\n",
+    "      docker://10.0.0.1:5000/team/app1:1.0 docker://10.0.0.2:5000/team/app1:1.0\n",
+    "\n",
+    "  # Copy from an internal registry to Google Cloud Artifact Registry (GCP AR)\n",
+    "  TOKEN=$(curl -sf -H \"Metadata-Flavor: Google\" \\\n",
+    "    \"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token\" \\\n",
+    "    | sed -n 's/.*\"access_token\":\"\\([^\"]*\\)\".*/\\1/p')\n",
+    "  skopeo copy \\\n",
+    "    --src-tls-verify=false \\\n",
+    "    --src-creds 'username:password' \\\n",
+    "    --dest-creds \"oauth2accesstoken:${TOKEN}\" \\\n",
+    "    docker://10.0.0.1/team/app1:1.0 \\\n",
+    "    docker://asia-southeast1-docker.pkg.dev/my-project/my-repo/team/app1:1.0 \\\n",
+    "    --insecure-policy\n",
+    "\n",
     "  # Save an image from a registry to a file, then push the file to another registry\n",
     "  skopeo copy docker://registry.example.com/team/app1:1.0 docker-archive:app1-1.0.tar:team/app1:1.0\n",
     "  skopeo copy docker-archive:app1-1.0.tar docker://mirror.example.com/team/app1:1.0\n",
@@ -155,6 +173,24 @@ const COPY_EXAMPLE: &str = concat!(
     "\n",
     "# Destination with a self-signed certificate or plain HTTP\n",
     "skopeo copy --dest-tls-verify=false docker://registry.example.com/team/app1:1.0 docker://10.0.0.5:5000/team/app1:1.0\n",
+    "\n",
+    "# Both source and destination without TLS verification (--dst-tls-verify is also supported as alias for --dest-tls-verify)\n",
+    "skopeo copy --src-tls-verify=false --dest-tls-verify=false \\\n",
+    "    docker://10.0.0.1:5000/team/app1:1.0 docker://10.0.0.2:5000/team/app1:1.0\n",
+    "skopeo copy --src-tls-verify=false --dst-tls-verify=false \\\n",
+    "    docker://10.0.0.1:5000/team/app1:1.0 docker://10.0.0.2:5000/team/app1:1.0\n",
+    "\n",
+    "# Copy from internal registry to Google Cloud Artifact Registry (GCP AR) with service account token\n",
+    "TOKEN=$(curl -sf -H \"Metadata-Flavor: Google\" \\\n",
+    "  \"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token\" \\\n",
+    "  | sed -n 's/.*\"access_token\":\"\\([^\"]*\\)\".*/\\1/p')\n",
+    "skopeo copy \\\n",
+    "  --src-tls-verify=false \\\n",
+    "  --src-creds 'username:password' \\\n",
+    "  --dest-creds \"oauth2accesstoken:${TOKEN}\" \\\n",
+    "  docker://10.0.0.1/team/app1:1.0 \\\n",
+    "  docker://asia-southeast1-docker.pkg.dev/my-project/my-repo/team/app1:1.0 \\\n",
+    "  --insecure-policy\n",
     "\n",
     "# Multi-arch: all platforms with identical digests, or only some platforms\n",
     "skopeo copy --all --preserve-digests docker://registry.example.com/team/app1:1.0 docker://mirror.example.com/team/app1:1.0\n",
@@ -353,6 +389,50 @@ fn docker_image_flags(prefix: &str, creds_alias: Option<&str>, with_authfile: bo
         "require HTTPS and verify certificates when talking to the container registry or daemon",
     ));
     out.push(bool_flag(&format!("{prefix}no-creds"), None, "Access the registry anonymously"));
+
+    if prefix == "dest-" {
+        let mut f_tls = opt_bool(
+            "dst-tls-verify",
+            "require HTTPS and verify certificates when talking to the container registry or daemon",
+        );
+        f_tls.hidden = true;
+        out.push(f_tls);
+
+        let mut f_creds = opt_string("dst-creds", "Use `USERNAME[:PASSWORD]` for accessing the registry");
+        f_creds.hidden = true;
+        out.push(f_creds);
+
+        let mut f_user = opt_string("dst-username", "Username for accessing the registry");
+        f_user.hidden = true;
+        out.push(f_user);
+
+        let mut f_pass = opt_string("dst-password", "Password for accessing the registry");
+        f_pass.hidden = true;
+        out.push(f_pass);
+
+        let mut f_token = opt_string("dst-registry-token", "Provide a Bearer token for accessing the registry");
+        f_token.hidden = true;
+        out.push(f_token);
+
+        let mut f_cert = string_flag(
+            "dst-cert-dir",
+            None,
+            "use certificates at `PATH` (*.crt, *.cert, *.key) to connect to the registry or daemon",
+        );
+        f_cert.hidden = true;
+        out.push(f_cert);
+
+        let mut f_nocreds = bool_flag("dst-no-creds", None, "Access the registry anonymously");
+        f_nocreds.hidden = true;
+        out.push(f_nocreds);
+
+        if with_authfile {
+            let mut f_auth = opt_string("dst-authfile", AUTHFILE_HELP);
+            f_auth.hidden = true;
+            out.push(f_auth);
+        }
+    }
+
     out
 }
 
@@ -1050,9 +1130,12 @@ pub fn image_options_from(
     let mut opts = global.base_image_options();
     let id = |name: &str| format!("{prefix}{name}");
 
-    // shared `--authfile`, then prefixed `--src-authfile` / `--dest-authfile`
+    // shared `--authfile`, then prefixed `--src-authfile` / `--dest-authfile` (and `--dst-authfile`)
     let shared_authfile = non_empty(m, "authfile");
-    let prefixed_authfile = m.lookup(&id("authfile")).and_then(|f| f.optional_string()).map(|s| s.to_string());
+    let mut prefixed_authfile = m.lookup(&id("authfile")).and_then(|f| f.optional_string()).map(|s| s.to_string());
+    if prefixed_authfile.is_none() && prefix == "dest-" {
+        prefixed_authfile = m.lookup("dst-authfile").and_then(|f| f.optional_string()).map(|s| s.to_string());
+    }
     let authfile = match prefixed_authfile {
         Some(v) if !v.is_empty() => Some(v),
         Some(_) => None, // present-empty overrides; empty => default resolution
@@ -1061,7 +1144,10 @@ pub fn image_options_from(
     opts.auth.authfile = authfile.map(std::path::PathBuf::from);
 
     // creds + legacy alias
-    let creds = m.lookup(&id("creds")).and_then(|f| f.optional_string()).map(|s| s.to_string());
+    let mut creds = m.lookup(&id("creds")).and_then(|f| f.optional_string()).map(|s| s.to_string());
+    if creds.is_none() && prefix == "dest-" {
+        creds = m.lookup("dst-creds").and_then(|f| f.optional_string()).map(|s| s.to_string());
+    }
     let creds_value = if creds.is_some() {
         creds
     } else if !prefix.is_empty() {
@@ -1072,9 +1158,15 @@ pub fn image_options_from(
     };
 
     // `imageOptions.newSystemContext` validation order
-    let no_creds = flag_bool(m, &id("no-creds"));
-    let username_present = m.lookup(&id("username")).and_then(|f| f.optional_string()).map(|s| s.to_string());
-    let password_present = m.lookup(&id("password")).and_then(|f| f.optional_string()).map(|s| s.to_string());
+    let no_creds = flag_bool(m, &id("no-creds")) || (prefix == "dest-" && flag_bool(m, "dst-no-creds"));
+    let mut username_present = m.lookup(&id("username")).and_then(|f| f.optional_string()).map(|s| s.to_string());
+    if username_present.is_none() && prefix == "dest-" {
+        username_present = m.lookup("dst-username").and_then(|f| f.optional_string()).map(|s| s.to_string());
+    }
+    let mut password_present = m.lookup(&id("password")).and_then(|f| f.optional_string()).map(|s| s.to_string());
+    if password_present.is_none() && prefix == "dest-" {
+        password_present = m.lookup("dst-password").and_then(|f| f.optional_string()).map(|s| s.to_string());
+    }
 
     if creds_value.is_some() && no_creds {
         bail!("creds and no-creds cannot be specified at the same time");
@@ -1109,13 +1201,24 @@ pub fn image_options_from(
 
     opts.auth.username = username_present;
     opts.auth.password = password_present;
-    opts.auth.registry_token = m
+    let mut registry_token = m
         .lookup(&id("registry-token"))
         .and_then(|f| f.optional_string())
         .map(|s| s.to_string())
         .filter(|v| !v.is_empty());
+    if registry_token.is_none() && prefix == "dest-" {
+        registry_token = m
+            .lookup("dst-registry-token")
+            .and_then(|f| f.optional_string())
+            .map(|s| s.to_string())
+            .filter(|v| !v.is_empty());
+    }
+    opts.auth.registry_token = registry_token;
     opts.auth.no_creds = no_creds;
-    opts.cert_dir = non_empty(m, &id("cert-dir")).map(std::path::PathBuf::from);
+    let cert_dir = non_empty(m, &id("cert-dir"))
+        .or_else(|| if prefix == "dest-" { non_empty(m, "dst-cert-dir") } else { None })
+        .map(std::path::PathBuf::from);
+    opts.cert_dir = cert_dir;
 
     // TLS verify (`imageOptions.newSystemContext`): the root `--tls-verify`
     // is the base, the command-level deprecated `--tls-verify` overrides it,
@@ -1128,6 +1231,10 @@ pub fn image_options_from(
     }
     if let Some(value) = m.lookup(&id("tls-verify")).and_then(|f| f.optional_bool()) {
         tls_verify = Some(value);
+    } else if prefix == "dest-" {
+        if let Some(value) = m.lookup("dst-tls-verify").and_then(|f| f.optional_bool()) {
+            tls_verify = Some(value);
+        }
     }
     opts.tls_verify = tls_verify;
 

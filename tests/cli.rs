@@ -449,3 +449,31 @@ fn every_help_example_parses() {
     }
     assert!(checked >= 40, "only {checked} examples checked");
 }
+
+#[test]
+fn help_includes_tls_verify_and_gcp_artifact_examples() {
+    let output = skopeo().arg("--help").output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("--src-tls-verify=false"));
+    assert!(stdout.contains("--dest-tls-verify=false"));
+    assert!(stdout.contains("--dst-tls-verify=false"));
+    assert!(stdout.contains("asia-southeast1-docker.pkg.dev"));
+    assert!(stdout.contains("oauth2accesstoken"));
+}
+
+#[test]
+fn dst_flag_aliases_are_accepted() {
+    skopeo()
+        .args(&[
+            "copy",
+            "--src-tls-verify=false",
+            "--dst-tls-verify=false",
+            "--dst-creds",
+            "user:pass",
+            "--help",
+        ])
+        .assert()
+        .success()
+        .stdout(contains("Usage:"));
+}
